@@ -5,6 +5,7 @@ variable "instances" {
     domain              = string
     read_only           = bool
     allowed_vault_roles = list(string)
+    replicas            = optional(number, 1)
   }))
 }
 

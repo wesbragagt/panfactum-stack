@@ -12,6 +12,10 @@ variable "read_only" {
   type = bool
 }
 
+variable "replicas" {
+  type = number
+}
+
 variable "allowed_vault_roles" {
   type = list(string)
 }

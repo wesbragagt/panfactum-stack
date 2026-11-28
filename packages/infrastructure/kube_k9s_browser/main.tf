@@ -23,6 +23,7 @@ module "instance" {
   domain              = each.value.domain
   read_only           = each.value.read_only
   allowed_vault_roles = each.value.allowed_vault_roles
+  replicas            = each.value.replicas
 
   vault_domain                         = var.vault_domain
   gateway_api                          = var.gateway_api

@@ -134,8 +134,8 @@ resource "kubectl_manifest" "deployment" {
     apiVersion = "apps/v1"
     kind       = "Deployment"
     metadata   = { name = local.name, namespace = var.namespace, labels = local.labels }
-    spec = {
-      replicas = 1
+    spec = merge({
+      replicas = var.replicas
       selector = { matchLabels = { app = local.name } }
       template = {
         metadata = {
@@ -146,6 +146,14 @@ resource "kubectl_manifest" "deployment" {
           serviceAccountName = kubernetes_service_account_v1.k9s.metadata[0].name
           nodeSelector       = var.node_selector
           tolerations        = var.tolerations
+          affinity = var.replicas > 1 ? {
+            podAntiAffinity = {
+              requiredDuringSchedulingIgnoredDuringExecution = [{
+                labelSelector = { matchLabels = { app = local.name } }
+                topologyKey   = "kubernetes.io/hostname"
+              }]
+            }
+          } : null
           securityContext = {
             runAsNonRoot   = true
             runAsUser      = 10001
@@ -203,10 +211,26 @@ resource "kubectl_manifest" "deployment" {
           ]
         }
       }
-    }
+    }, var.replicas > 1 ? { strategy = { type = "RollingUpdate", rollingUpdate = { maxSurge = 0, maxUnavailable = 1 } } } : {})
   })
   server_side_apply = true
   force_conflicts   = true
+}
+
+resource "kubernetes_pod_disruption_budget_v1" "k9s" {
+  count = var.replicas > 1 ? 1 : 0
+
+  metadata {
+    name      = local.name
+    namespace = kubernetes_namespace_v1.k9s.metadata[0].name
+    labels    = local.labels
+  }
+  spec {
+    min_available = 1
+    selector {
+      match_labels = { app = local.name }
+    }
+  }
 }
 
 resource "kubernetes_service_v1" "k9s" {
