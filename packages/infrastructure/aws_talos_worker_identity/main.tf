@@ -12,8 +12,9 @@ data "aws_partition" "current" {}
 data "aws_region" "current" {}
 
 locals {
+  name_prefix = coalesce(var.name_prefix, substr(var.cluster_name, 0, 24))
   tags = {
-    "Name"                  = "${var.name_prefix}-talos-worker"
+    "Name"                  = "${local.name_prefix}-talos-worker"
     "panfactum.com/module"  = "aws_talos_worker_identity"
     "panfactum.com/cluster" = var.cluster_name
   }
@@ -31,7 +32,7 @@ data "aws_iam_policy_document" "ec2_trust" {
 }
 
 resource "aws_iam_role" "worker" {
-  name_prefix        = "${var.name_prefix}-worker-"
+  name_prefix        = "${local.name_prefix}-worker-"
   description        = "EC2 identity for Talos workers in ${var.cluster_name}; private ECR image reads only"
   assume_role_policy = data.aws_iam_policy_document.ec2_trust.json
   tags               = local.tags
@@ -61,7 +62,7 @@ resource "aws_iam_role_policy" "ecr_read" {
 }
 
 resource "aws_iam_instance_profile" "worker" {
-  name_prefix = "${var.name_prefix}-worker-"
+  name_prefix = "${local.name_prefix}-worker-"
   role        = aws_iam_role.worker.name
   tags        = local.tags
 }
@@ -85,7 +86,7 @@ resource "aws_iam_role_policy" "cache_import" {
 
 resource "aws_iam_role" "controller" {
   count              = var.controller_instance_profile_enabled ? 1 : 0
-  name_prefix        = "${var.name_prefix}-ctrl-"
+  name_prefix        = "${local.name_prefix}-ctrl-"
   assume_role_policy = data.aws_iam_policy_document.ec2_trust.json
   tags               = local.tags
 }
@@ -128,7 +129,7 @@ resource "aws_iam_role_policy" "controller_import" {
 
 resource "aws_iam_instance_profile" "controller" {
   count       = var.controller_instance_profile_enabled ? 1 : 0
-  name_prefix = "${var.name_prefix}-ctrl-"
+  name_prefix = "${local.name_prefix}-ctrl-"
   role        = aws_iam_role.controller[0].name
   tags        = local.tags
 }

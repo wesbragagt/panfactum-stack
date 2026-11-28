@@ -1,8 +1,9 @@
 variable "name_prefix" {
-  description = "Short IAM resource name prefix, without a trailing hyphen"
+  description = "Short IAM resource name prefix, without a trailing hyphen. Defaults to the first 24 characters of cluster_name."
   type        = string
+  default     = null
   validation {
-    condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,24}$", var.name_prefix))
+    condition     = var.name_prefix == null || can(regex("^[A-Za-z0-9+=,.@_-]{1,24}$", var.name_prefix))
     error_message = "name_prefix must be 1-24 IAM-compatible characters so generated role and profile names fit AWS limits."
   }
 }

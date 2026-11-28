@@ -10,6 +10,49 @@ variables {
   cluster_name = "migration-test"
 }
 
+run "name_prefix_defaults_to_cluster" {
+  command = plan
+  variables {
+    name_prefix                         = null
+    cluster_name                        = "cluster-name-longer-than-twenty-four-characters"
+    controller_instance_profile_enabled = true
+  }
+  assert {
+    condition = alltrue([
+      aws_iam_role.worker.name_prefix == "cluster-name-longer-than-worker-",
+      aws_iam_instance_profile.worker.name_prefix == "cluster-name-longer-than-worker-",
+      aws_iam_role.controller[0].name_prefix == "cluster-name-longer-than-ctrl-",
+      aws_iam_instance_profile.controller[0].name_prefix == "cluster-name-longer-than-ctrl-",
+      local.tags["Name"] == "cluster-name-longer-than-talos-worker",
+    ])
+    error_message = "The first 24 cluster-name characters must prefix the role, profile and tag names."
+  }
+}
+
+run "name_prefix_explicit_override" {
+  command = plan
+  variables {
+    name_prefix                         = "custom-prefix"
+    controller_instance_profile_enabled = true
+  }
+  assert {
+    condition = alltrue([
+      aws_iam_role.worker.name_prefix == "custom-prefix-worker-",
+      aws_iam_instance_profile.worker.name_prefix == "custom-prefix-worker-",
+      aws_iam_role.controller[0].name_prefix == "custom-prefix-ctrl-",
+      aws_iam_instance_profile.controller[0].name_prefix == "custom-prefix-ctrl-",
+      local.tags["Name"] == "custom-prefix-talos-worker",
+    ])
+    error_message = "An explicit prefix must control all role, profile and tag names."
+  }
+}
+
+run "invalid_name_prefix_rejected" {
+  command = plan
+  variables { name_prefix = "not valid!" }
+  expect_failures = [var.name_prefix]
+}
+
 run "default_preserves_scope" {
   command = plan
   assert {
