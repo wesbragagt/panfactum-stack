@@ -82,6 +82,12 @@ variable "bootstrap_exempt_selector_expressions" {
   }
 }
 
+variable "worker_nodes_preferred" {
+  description = "Prefer on-demand and Spot workers, with controller nodes eligible as fallback."
+  type        = bool
+  default     = false
+}
+
 variable "replicas" {
   description = "Webhook replicas. Each needs its own controller node; set 1 on a single-controller cluster."
   type        = number

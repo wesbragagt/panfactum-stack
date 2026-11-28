@@ -48,11 +48,15 @@ locals {
       labels    = module.util.labels
     }
     spec = {
-      # failurePolicy is Fail, and a third replica cannot schedule under required host
-      # anti-affinity whenever one of the three controllers is down.
       replicas = local.replicas
-      # Required host anti-affinity leaves no node for a surge pod.
-      strategy = { type = "RollingUpdate", rollingUpdate = { maxSurge = 0, maxUnavailable = 1 } }
+      # Preserve a serving endpoint when introducing worker placement.
+      strategy = {
+        type = "RollingUpdate"
+        rollingUpdate = {
+          maxSurge       = var.worker_nodes_preferred ? 1 : 0
+          maxUnavailable = var.worker_nodes_preferred ? 0 : 1
+        }
+      }
       selector = { matchLabels = module.util.match_labels }
       template = {
         metadata = {
@@ -171,10 +175,16 @@ module "constants" {
 }
 
 module "util" {
-  source                      = "../kube_workload_utility"
-  workload_name               = var.name
-  match_labels                = local.match_labels
-  controller_nodes_required   = true
+  source                    = "../kube_workload_utility"
+  workload_name             = var.name
+  match_labels              = local.match_labels
+  controller_nodes_required = !var.worker_nodes_preferred
+  controller_nodes_enabled  = var.worker_nodes_preferred
+  node_requirements         = var.worker_nodes_preferred ? { "panfactum.com/class" = ["worker", "spot", "controller"] } : {}
+  node_preferences = var.worker_nodes_preferred ? {
+    "panfactum.com/class"        = { weight = 100, operator = "In", values = ["worker"] }
+    "karpenter.sh/capacity-type" = { weight = 50, operator = "In", values = ["spot"] }
+  } : {}
   host_anti_affinity_required = true
   az_spread_preferred         = true
   linkerd_required            = false

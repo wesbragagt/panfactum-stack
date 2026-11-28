@@ -43,7 +43,6 @@ locals {
 
   // Affinity
   node_preferences = merge(
-    var.node_preferences,
     // Normally, node preferences should not be used as they are treated as requirements by Karpenter and thus
     // decrease scheduling efficiency. However, due to interplay between the bin-packing scheduler and Karpenter,
     // it actually improves efficiency to prefer scheduling controller-enabled workloads on controller nodes if possible.
@@ -53,7 +52,8 @@ locals {
         weight = 100
         values = ["controller"]
       }
-    } : null
+    } : null,
+    var.node_preferences
   )
   node_requirements = merge(
     var.node_requirements,
