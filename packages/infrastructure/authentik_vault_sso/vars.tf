@@ -3,6 +3,16 @@ variable "vault_name" {
   type        = string
 }
 
+variable "secrets_engine" {
+  description = "Secrets server implementation. Vault remains the default; OpenBao preserves the Vault-facing service contract."
+  type        = string
+  default     = "vault"
+  validation {
+    condition     = contains(["vault", "openbao"], var.secrets_engine)
+    error_message = "secrets_engine must be vault or openbao."
+  }
+}
+
 variable "vault_domain" {
   description = "The domain name of the Vault instance"
   type        = string
@@ -21,13 +31,13 @@ variable "organization_name" {
 variable "ui_description" {
   description = "The description to display in the Authentik web dashboard"
   type        = string
-  default     = "A Hashicorp Vault cluster"
+  default     = null
 }
 
 variable "ui_group" {
   description = "The section in the Authentik web dashboard that this will appear in"
   type        = string
-  default     = "Vault"
+  default     = null
 }
 
 variable "allowed_groups" {

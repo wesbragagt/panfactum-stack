@@ -96,7 +96,8 @@ resource "kubernetes_config_map_v1_data" "media" {
     namespace = var.authentik_namespace
   }
   data = {
-    "${random_id.logo.hex}.svg" = file("${path.module}/vault.svg")
+    # NOTE: OpenBao artwork is CC BY 4.0, sourced from https://github.com/openbao/artwork/blob/2387118edc846d2ec82ffd72409a3e0fe3be8519/color/openbao-single-color-square.svg.
+    "${random_id.logo.hex}.svg" = file("${path.module}/${var.secrets_engine}.svg")
   }
   field_manager = random_id.logo.hex
   force         = true
@@ -148,14 +149,14 @@ resource "authentik_provider_oauth2" "vault" {
 }
 
 resource "authentik_application" "vault" {
-  name              = var.vault_name
+  name              = var.secrets_engine == "openbao" ? "OpenBao" : var.vault_name
   slug              = var.vault_name
   protocol_provider = authentik_provider_oauth2.vault.id
   meta_launch_url   = "${local.vault_url}/ui/vault/auth?with=oidc"
-  meta_description  = var.ui_description
+  meta_description  = var.ui_description != null ? var.ui_description : (var.secrets_engine == "openbao" ? "An OpenBao cluster" : "A Hashicorp Vault cluster")
   meta_publisher    = "Panfactum"
   meta_icon         = "${random_id.logo.hex}.svg"
-  group             = var.ui_group
+  group             = var.ui_group != null ? var.ui_group : (var.secrets_engine == "openbao" ? "OpenBao" : "Vault")
   open_in_new_tab   = true
 }
 

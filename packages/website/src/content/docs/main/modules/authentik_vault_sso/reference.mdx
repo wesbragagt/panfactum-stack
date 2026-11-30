@@ -70,13 +70,21 @@ Type: `string`
 
 Default: `"authorization"`
 
+### secrets\_engine
+
+Description: Secrets server implementation. Vault remains the default; OpenBao preserves the Vault-facing service contract.
+
+Type: `string`
+
+Default: `"vault"`
+
 ### ui\_description
 
 Description: The description to display in the Authentik web dashboard
 
 Type: `string`
 
-Default: `"A Hashicorp Vault cluster"`
+Default: `null`
 
 ### ui\_group
 
@@ -84,7 +92,7 @@ Description: The section in the Authentik web dashboard that this will appear in
 
 Type: `string`
 
-Default: `"Vault"`
+Default: `null`
 
 ### vault\_domain
 
