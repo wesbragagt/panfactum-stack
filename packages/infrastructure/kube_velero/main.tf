@@ -411,24 +411,7 @@ locals {
 }
 
 resource "kubectl_manifest" "exclude_new_pod_owned_pvcs" {
-  yaml_body = var.kyverno_cel_policies_enabled ? yamlencode(local.cel_exclude_new_pod_owned_pvcs) : yamlencode({
-    apiVersion = "kyverno.io/v1"
-    kind       = "ClusterPolicy"
-    metadata = {
-      name   = "velero-exclude-new-pod-owned-pvcs"
-      labels = module.util.labels
-    }
-    spec = {
-      admission  = true
-      background = false
-      rules = [{
-        name          = "label-pvc"
-        match         = local.pvc_match
-        preconditions = { all = [local.pod_owned_pvc_precondition] }
-        mutate        = { patchStrategicMerge = local.exclude_from_backup_patch }
-      }]
-    }
-  })
+  yaml_body         = yamlencode(local.cel_exclude_new_pod_owned_pvcs)
   server_side_apply = true
   force_conflicts   = true
 }
@@ -436,42 +419,7 @@ resource "kubectl_manifest" "exclude_new_pod_owned_pvcs" {
 // Kyverno only allows mutating existing resources when every rule in the policy has targets,
 // so this cannot share a policy with the admission rule above.
 resource "kubectl_manifest" "exclude_existing_pod_owned_pvcs" {
-  yaml_body = var.kyverno_cel_policies_enabled ? yamlencode(local.cel_exclude_existing_pod_owned_pvcs) : yamlencode({
-    apiVersion = "kyverno.io/v1"
-    kind       = "ClusterPolicy"
-    metadata = {
-      name   = "velero-exclude-existing-pod-owned-pvcs"
-      labels = module.util.labels
-    }
-    spec = {
-      admission                    = true
-      background                   = false
-      mutateExistingOnPolicyUpdate = true
-      rules = [{
-        name  = "label-pvc"
-        match = local.pvc_match
-        preconditions = {
-          all = [
-            local.pod_owned_pvc_precondition,
-            {
-              key      = "{{ request.object.metadata.labels.\"velero.io/exclude-from-backup\" || '' }}"
-              operator = "NotEquals"
-              value    = "true"
-            }
-          ]
-        }
-        mutate = {
-          targets = [{
-            apiVersion = "v1"
-            kind       = "PersistentVolumeClaim"
-            namespace  = "{{ request.object.metadata.namespace }}"
-            name       = "{{ request.object.metadata.name }}"
-          }]
-          patchStrategicMerge = local.exclude_from_backup_patch
-        }
-      }]
-    }
-  })
+  yaml_body         = yamlencode(local.cel_exclude_existing_pod_owned_pvcs)
   server_side_apply = true
   force_conflicts   = true
 }

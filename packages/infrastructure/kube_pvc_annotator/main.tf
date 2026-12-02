@@ -20,51 +20,7 @@ data "pf_kube_labels" "labels" {
 }
 
 resource "kubectl_manifest" "update_image_cache" {
-  yaml_body = var.kyverno_cel_policies_enabled ? yamlencode(local.cel_policy) : yamlencode({
-    apiVersion = "kyverno.io/v1"
-    kind       = "Policy"
-    metadata = {
-      name      = "update-pvc-metadata-${lower(substr(base64encode(sha1(join("", keys(var.config)))), 0, 6))}"
-      namespace = var.namespace
-      labels    = data.pf_kube_labels.labels.labels
-    }
-    spec = {
-      useServerSideApply = true
-      rules = [for group, config in var.config : {
-        name = "update-pvc-metadata-${lower(substr(base64encode(sha1(group)), 0, 6))}"
-        match = {
-          any = [{
-            resources = {
-              kinds = ["PersistentVolumeClaim"]
-              selector = {
-                matchLabels = {
-                  "panfactum.com/pvc-group" = group
-                }
-              }
-            }
-          }]
-        }
-        mutate = {
-          mutateExistingOnPolicyUpdate = true
-          targets = [{
-            apiVersion = "v1"
-            kind       = "PersistentVolumeClaim"
-            name       = "{{ request.object.metadata.name }}"
-            namespace  = var.namespace
-          }]
-          patchStrategicMerge = {
-            metadata = {
-              labels      = config.labels
-              annotations = config.annotations
-            }
-          }
-        }
-      }]
-      webhookConfiguration = {
-        failurePolicy = "Ignore"
-      }
-    }
-  })
+  yaml_body = yamlencode(local.cel_policy)
 
   force_new         = true
   force_conflicts   = true

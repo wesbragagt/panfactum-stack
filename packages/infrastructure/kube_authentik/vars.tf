@@ -284,9 +284,15 @@ variable "db_max_slot_wal_keep_size_gb" {
 }
 
 variable "db_kyverno_cel_policies_enabled" {
-  description = "Whether the database uses Kyverno CEL policies instead of the legacy Kyverno policies. Null uses the kube_pg_cluster default."
+  description = "Compatibility input for existing callers. Kyverno policies always use CEL."
   type        = bool
-  default     = null
+  default     = true
+  nullable    = false
+
+  validation {
+    condition     = var.db_kyverno_cel_policies_enabled
+    error_message = "Kyverno policies require CEL. Remove this input or set it to true."
+  }
 }
 
 variable "db_aws_local_endpoint" {

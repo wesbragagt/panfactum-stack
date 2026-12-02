@@ -1,9 +1,5 @@
 locals {
   cel_cilium_tolerations = ["burstable", "spot", "arm64", "controller"]
-  cel_pod_fields         = ["containers", "initContainers"]
-  cel_containers = {
-    for field in local.cel_pod_fields : field => "object.spec.?${field}.orValue([])"
-  }
   # NOTE: Keep these mutations in one policy so environment values see rewritten images.
   cel_pod_mutations = concat(
     [
@@ -24,35 +20,7 @@ locals {
         }
       }
     ],
-    var.pull_through_cache_enabled && !var.cluster_wide_pull_through_cache_enabled ? [for field in local.cel_pod_fields : {
-      patchType = "JSONPatch"
-      jsonPatch = {
-        expression = <<-CEL
-          request.operation != "CREATE" ||
-            object.metadata.?labels[?"panfactum.com/pull-through-cache-enabled"].orValue("") == "false" ? [] :
-            ${local.cel_containers[field]}.map(c, cel.bind(
-              registry, ${jsonencode(local.registry_replacements)}.filter(r, c.image.startsWith(r.host + "/")),
-              cel.bind(
-                isShort, c.image.contains(":") && !c.image.split(":")[0].contains("."),
-                size(registry) == 0 && !isShort ? [] : [
-                  cel.bind(
-                    prefix, size(registry) != 0 ? registry[0].prefix : "docker-hub",
-                    cel.bind(
-                      path, size(registry) != 0 ? c.image.substring(size(registry[0].host) + 1) : c.image,
-                      JSONPatch{
-                        op: "replace",
-                        path: "/spec/${field}/" + string(${local.cel_containers[field]}.indexOf(c)) + "/image",
-                        value: ${jsonencode(local.pull_through_cache_registry)} + "/" + prefix + "/" +
-                          (prefix == "docker-hub" && !path.contains("/") ? "library/" : "") + path
-                      }
-                    )
-                  )
-                ]
-              )
-            )).flatten()
-        CEL
-      }
-    }] : [],
+    local.cel_pull_through_cache_mutations,
     [
       {
         patchType = "JSONPatch"
@@ -257,7 +225,7 @@ locals {
 }
 
 resource "kubectl_manifest" "cel_pod_policy" {
-  for_each = { for policy in local.cel_pod_policy_documents : policy.metadata.name => policy if var.kyverno_cel_policies_enabled }
+  for_each = { for policy in local.cel_pod_policy_documents : policy.metadata.name => policy }
 
   yaml_body         = yamlencode(each.value)
   server_side_apply = true
@@ -274,5 +242,5 @@ resource "kubectl_manifest" "cel_pod_policy" {
 
 output "kyverno_cel_pod_policy_documents" {
   description = "CEL documents for the core pod and Cilium test policies"
-  value       = [for policy in local.cel_pod_policy_documents : policy if var.kyverno_cel_policies_enabled]
+  value       = local.cel_pod_policy_documents
 }

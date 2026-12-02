@@ -45,7 +45,13 @@ variable "namespace_labels" {
 }
 
 variable "kyverno_cel_policies_enabled" {
-  description = "Use the CEL policy required by Kyverno 1.20 and later."
+  description = "Compatibility input for existing callers. Kyverno policies always use CEL."
   type        = bool
-  default     = false
+  default     = true
+  nullable    = false
+
+  validation {
+    condition     = var.kyverno_cel_policies_enabled
+    error_message = "Kyverno policies require CEL. Remove this input or set it to true."
+  }
 }

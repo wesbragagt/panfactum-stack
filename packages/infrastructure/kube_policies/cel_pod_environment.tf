@@ -1,19 +1,10 @@
 locals {
-  cel_environment_values = {
-    "{{ element.image }}"                                            = "c.image"
-    "{{ '{{element.image}}' | split(@, ':') | [-1:] | [0] }}"        = "c.image.split(':')[size(c.image.split(':')) - 1]"
-    "{{ '{{element.image}}' | split(@, '/') | [1:] | join('/', @)}}" = "c.image.split('/').slice(1, size(c.image.split('/'))).join('/')"
-    "{{ '{{element.image}}' | split(@, '/') | [0] }}"                = "c.image.split('/')[0]"
-    "{{ termSeconds }}"                                              = "string(object.spec.?terminationGracePeriodSeconds.orValue(30))"
-    "{{ request.object.metadata.namespace }}"                        = "request.namespace"
-  }
-
   cel_environment_entries = [
     for name in reverse(distinct([for entry in local.common_env : entry.name])) :
     [
       for entry in local.common_env :
-      contains(keys(local.cel_environment_values), try(entry.value, "")) ?
-      "dyn({'name': ${jsonencode(entry.name)}, 'value': string(${local.cel_environment_values[entry.value]})})" :
+      can(entry.expression) ?
+      "dyn({'name': ${jsonencode(entry.name)}, 'value': string(${entry.expression})})" :
       "json.unmarshal(${jsonencode(jsonencode(entry))})"
       if entry.name == name
     ][0]

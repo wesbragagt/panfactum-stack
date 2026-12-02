@@ -1,8 +1,7 @@
 ## Usage
 
-For a new CEL deployment, select Kyverno chart `3.10.0` and set
-`kyverno_cel_policies_enabled = true` in this module and the add-on modules
-that write policies. The CEL policy types use `policies.kyverno.io/v1`.
+For a new deployment, use Kyverno chart `3.10.0` or later. Policy modules
+always use CEL with `policies.kyverno.io/v1`.
 
 For an existing cluster, use Kyverno 1.19 as the transition release. It serves
 `policies.kyverno.io/v1` and still runs the legacy policies. Check its Kubernetes

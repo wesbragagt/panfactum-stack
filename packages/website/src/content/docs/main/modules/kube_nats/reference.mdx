@@ -6,7 +6,7 @@
 
 The following input variables are supported:
 
-### arm_nodes_enabled
+### arm\_nodes\_enabled
 
 Description: Whether the database pods can be scheduled on arm64 nodes
 
@@ -14,7 +14,7 @@ Type: `bool`
 
 Default: `true`
 
-### burstable_nodes_enabled
+### burstable\_nodes\_enabled
 
 Description: Whether the database pods can be scheduled on burstable nodes
 
@@ -22,7 +22,7 @@ Type: `bool`
 
 Default: `true`
 
-### cert_manager_namespace
+### cert\_manager\_namespace
 
 Description: The namespace where cert-manager is deployed.
 
@@ -30,7 +30,7 @@ Type: `string`
 
 Default: `"cert-manager"`
 
-### controller_nodes_enabled
+### controller\_nodes\_enabled
 
 Description: Whether to allow pods to schedule on EKS Node Group nodes (controller nodes)
 
@@ -38,16 +38,15 @@ Type: `bool`
 
 Default: `false`
 
-### fsync_interval_seconds
+### fsync\_interval\_seconds
 
-Description: Interval in seconds at which data will be synced to disk on each node. Setting this to 0 will force an
-fsync after each message (which will lower overall throughput dramatically).
+Description: Interval in seconds at which data will be synced to disk on each node. Setting this to 0 will force an fsync after each message (which will lower overall throughput dramatically).
 
 Type: `number`
 
 Default: `10`
 
-### helm_version
+### helm\_version
 
 Description: The version of the bitnamilegacy/nats helm chart to use
 
@@ -55,16 +54,23 @@ Type: `string`
 
 Default: `"8.5.1"`
 
-### instance_type_anti_affinity_required
+### instance\_type\_anti\_affinity\_required
 
-Description: Whether to enable anti-affinity to prevent pods from being scheduled on the same instance type. Defaults to
-true iff sla_target >= 2.
+Description: Whether to enable anti-affinity to prevent pods from being scheduled on the same instance type. Defaults to true iff sla\_target >= 2.
 
 Type: `bool`
 
 Default: `null`
 
-### log_level
+### kyverno\_cel\_policies\_enabled
+
+Description: Compatibility input for existing callers. Kyverno policies always use CEL.
+
+Type: `bool`
+
+Default: `true`
+
+### log\_level
 
 Description: The log level for the NATS pods. Must be one of: info, debug, trace
 
@@ -72,7 +78,7 @@ Type: `string`
 
 Default: `"info"`
 
-### max_connections
+### max\_connections
 
 Description: The maximum number of client connections to the NATS cluster
 
@@ -80,7 +86,7 @@ Type: `number`
 
 Default: `64000`
 
-### max_control_line_kb
+### max\_control\_line\_kb
 
 Description: The maximum length of a protocol line including combined length of subject and queue group (in KB).
 
@@ -88,7 +94,7 @@ Type: `number`
 
 Default: `4`
 
-### max_outstanding_catchup_mb
+### max\_outstanding\_catchup\_mb
 
 Description: The maximum in-flight bytes for stream catch-up.
 
@@ -96,7 +102,7 @@ Type: `number`
 
 Default: `128`
 
-### max_payload_mb
+### max\_payload\_mb
 
 Description: The maximum size of a message payload (in MB).
 
@@ -104,7 +110,7 @@ Type: `number`
 
 Default: `8`
 
-### minimum_memory_mb
+### minimum\_memory\_mb
 
 Description: The minimum memory in Mb to use for the NATS nodes
 
@@ -112,7 +118,7 @@ Type: `number`
 
 Default: `50`
 
-### monitoring_enabled
+### monitoring\_enabled
 
 Description: Whether to allow monitoring CRs to be deployed in the namespace
 
@@ -128,7 +134,7 @@ Type: `string`
 
 Default: n/a
 
-### panfactum_scheduler_enabled
+### panfactum\_scheduler\_enabled
 
 Description: Whether to use the Panfactum pod scheduler with enhanced bin-packing
 
@@ -136,7 +142,7 @@ Type: `bool`
 
 Default: `true`
 
-### persistence_backups_enabled
+### persistence\_backups\_enabled
 
 Description: Whether to enable backups of the NATS durable storage.
 
@@ -144,16 +150,15 @@ Type: `bool`
 
 Default: `true`
 
-### persistence_initial_storage_gb
+### persistence\_initial\_storage\_gb
 
-Description: How many GB to initially allocate for persistent storage (will grow automatically as needed). Can only be
-set on cluster creation.
+Description: How many GB to initially allocate for persistent storage (will grow automatically as needed). Can only be set on cluster creation.
 
 Type: `number`
 
 Default: `1`
 
-### persistence_storage_class_name
+### persistence\_storage\_class\_name
 
 Description: The StorageClass to use for the PVs used to store filesystem data. Can only be set on cluster creation.
 
@@ -161,7 +166,7 @@ Type: `string`
 
 Default: `"ebs-standard-retained"`
 
-### persistence_storage_increase_gb
+### persistence\_storage\_increase\_gb
 
 Description: The amount of GB to increase storage by if free space drops below the threshold
 
@@ -169,7 +174,7 @@ Type: `number`
 
 Default: `1`
 
-### persistence_storage_increase_threshold_percent
+### persistence\_storage\_increase\_threshold\_percent
 
 Description: Dropping below this percent of free storage will trigger an automatic increase in storage size
 
@@ -177,7 +182,7 @@ Type: `number`
 
 Default: `20`
 
-### persistence_storage_limit_gb
+### persistence\_storage\_limit\_gb
 
 Description: The maximum number of gigabytes of storage to provision for each NATS node
 
@@ -185,7 +190,7 @@ Type: `number`
 
 Default: `null`
 
-### ping_interval_seconds
+### ping\_interval\_seconds
 
 Description: Interval in seconds at which pings are sent to clients, leaf nodes, and routes.
 
@@ -193,7 +198,7 @@ Type: `number`
 
 Default: `20`
 
-### pull_through_cache_enabled
+### pull\_through\_cache\_enabled
 
 Description: Whether to use the ECR pull through cache for the deployed images
 
@@ -201,7 +206,7 @@ Type: `bool`
 
 Default: `true`
 
-### spot_nodes_enabled
+### spot\_nodes\_enabled
 
 Description: Whether the database pods can be scheduled on spot nodes
 
@@ -209,7 +214,7 @@ Type: `bool`
 
 Default: `true`
 
-### vault_credential_lifetime_hours
+### vault\_credential\_lifetime\_hours
 
 Description: The lifetime of database credentials generated by Vault
 
@@ -217,7 +222,7 @@ Type: `number`
 
 Default: `16`
 
-### vault_internal_pki_backend_mount_path
+### vault\_internal\_pki\_backend\_mount\_path
 
 Description: The mount path of the PKI backend for internal certificates.
 
@@ -225,7 +230,7 @@ Type: `string`
 
 Default: `"pki/internal"`
 
-### vault_internal_url
+### vault\_internal\_url
 
 Description: The internal URL of the Vault cluster.
 
@@ -233,7 +238,7 @@ Type: `string`
 
 Default: `"http://vault-active.vault.svc.cluster.local:8200"`
 
-### voluntary_disruption_window_cron_schedule
+### voluntary\_disruption\_window\_cron\_schedule
 
 Description: The times when disruption windows should start
 
@@ -241,7 +246,7 @@ Type: `string`
 
 Default: `"0 4 * * *"`
 
-### voluntary_disruption_window_enabled
+### voluntary\_disruption\_window\_enabled
 
 Description: Whether to confine voluntary disruptions of pods in this module to specific time windows
 
@@ -249,7 +254,7 @@ Type: `bool`
 
 Default: `false`
 
-### voluntary_disruption_window_seconds
+### voluntary\_disruption\_window\_seconds
 
 Description: The length of the disruption window in seconds
 
@@ -257,7 +262,7 @@ Type: `number`
 
 Default: `3600`
 
-### voluntary_disruptions_enabled
+### voluntary\_disruptions\_enabled
 
 Description: Whether to enable voluntary disruptions of pods in this module.
 
@@ -265,7 +270,7 @@ Type: `bool`
 
 Default: `true`
 
-### vpa_enabled
+### vpa\_enabled
 
 Description: Whether the VPA resources should be enabled
 
@@ -275,15 +280,13 @@ Default: `true`
 
 ### wait
 
-Description: Wait for resources to be in a ready state before proceeding. Disabling this flag will allow upgrades to
-proceed faster but will disable automatic rollbacks. As a result, manual intervention may be required for deployment
-failures.
+Description: Wait for resources to be in a ready state before proceeding. Disabling this flag will allow upgrades to proceed faster but will disable automatic rollbacks. As a result, manual intervention may be required for deployment failures.
 
 Type: `bool`
 
 Default: `true`
 
-### write_deadline_seconds
+### write\_deadline\_seconds
 
 Description: The maximum number of seconds the server will block when writing messages to consumers.
 
@@ -295,15 +298,15 @@ Default: `55`
 
 The following outputs are exported:
 
-### admin_creds_secret
+### admin\_creds\_secret
 
 Description: The name of the Kubernetes Secret holding certificate credentials for the admin role in the NATS cluster
 
-### client_port
+### client\_port
 
 Description: The port that NATS clients should connect to.
 
-### cluster_port
+### cluster\_port
 
 Description: The port that NATS uses for internal cluster communication.
 
@@ -311,18 +314,17 @@ Description: The port that NATS uses for internal cluster communication.
 
 Description: The NATS cluster hostname to connect to,
 
-### metrics_port
+### metrics\_port
 
 Description: The port that Prometheus metrics is served on.
 
-### reader_creds_secret
+### reader\_creds\_secret
 
 Description: The name of the Kubernetes Secret holding certificate credentials for the reader role in the NATS cluster
 
-### superuser_creds_secret
+### superuser\_creds\_secret
 
-Description: The name of the Kubernetes Secret holding certificate credentials for the superuser role in the NATS
-cluster
+Description: The name of the Kubernetes Secret holding certificate credentials for the superuser role in the NATS cluster
 
 ## Providers
 
@@ -340,4 +342,6 @@ The following providers are needed by this module:
 
 - [vault](https://registry.terraform.io/providers/hashicorp/vault/4.8.0/docs) (4.8.0)
 
-{/* eslint-enable import-x/order */} {/* lint enable no-duplicate-headings */}
+{/* eslint-enable import-x/order */}
+
+{/* lint enable no-duplicate-headings */}

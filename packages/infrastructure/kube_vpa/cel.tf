@@ -70,7 +70,7 @@ locals {
 }
 
 resource "kubectl_manifest" "cel_vpa_policies" {
-  for_each = { for name, policy in local.cel_vpa_policies : name => policy if var.kyverno_cel_policies_enabled }
+  for_each = local.cel_vpa_policies
 
   yaml_body         = yamlencode(each.value)
   force_conflicts   = true
@@ -79,5 +79,5 @@ resource "kubectl_manifest" "cel_vpa_policies" {
 
 output "kyverno_cel_policy_documents" {
   description = "CEL policies managed by this module."
-  value       = [for policy in values(local.cel_vpa_policies) : policy if var.kyverno_cel_policies_enabled]
+  value       = values(local.cel_vpa_policies)
 }

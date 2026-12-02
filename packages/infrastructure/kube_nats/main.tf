@@ -237,98 +237,48 @@ resource "helm_release" "nats" {
   ]
 }
 
+locals {
+  sts_annotations = merge(
+    {
+      "panfactum.com/db-type"      = "NATS"
+      "panfactum.com/service"      = "${local.cluster_name}.${var.namespace}.svc.cluster.local"
+      "panfactum.com/service-port" = "4222"
+    },
+    {
+      for role in toset(["superuser", "reader", "admin"]) : "panfactum.com/${role}-role" =>
+      vault_pki_secret_backend_role.pki_roles[role].name
+    }
+  )
+  sts_volume_claim_labels = {
+    "panfactum.com/pvc-group" = "${var.namespace}.${random_id.id.hex}" // This wont change and is required by the autoresizer
+  }
+}
+
 resource "kubectl_manifest" "sts_fixup" {
   yaml_body = yamlencode({
-    apiVersion = "kyverno.io/v1"
-    kind       = "Policy"
+    apiVersion = "policies.kyverno.io/v1"
+    kind       = "MutatingPolicy"
     metadata = {
-      name      = "${local.cluster_name}-fixup"
-      namespace = var.namespace
-      labels    = data.pf_kube_labels.labels.labels
+      name   = "${var.namespace}-${local.cluster_name}-fixup"
+      labels = data.pf_kube_labels.labels.labels
     }
     spec = {
-      useServerSideApply = true
-      rules = [
+      evaluation = { admission = { enabled = true } }
+      matchConstraints = {
+        namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = var.namespace } }
+        resourceRules     = [{ apiGroups = ["apps"], apiVersions = ["v1"], operations = ["CREATE", "UPDATE"], resources = ["statefulsets"] }]
+      }
+      matchConditions = [{ name = "name", expression = "object.metadata.name == '${local.cluster_name}'" }]
+      mutations = [
         {
-          name = "add-sts-annotations"
-          match = {
-            any = [
-              {
-                resources = {
-                  kinds      = ["StatefulSet"]
-                  names      = [local.cluster_name]
-                  operations = ["CREATE", "UPDATE"]
-                }
-              }
-            ]
-          }
-          mutate = {
-            mutateExistingOnPolicyUpdate = true
-            targets = [
-              {
-                apiVersion = "apps/v1"
-                kind       = "StatefulSet"
-                name       = local.cluster_name
-              }
-            ]
-            patchStrategicMerge = {
-              metadata = {
-                annotations = merge(
-                  {
-                    "panfactum.com/db-type"      = "NATS"
-                    "panfactum.com/service"      = "${local.cluster_name}.${var.namespace}.svc.cluster.local"
-                    "panfactum.com/service-port" = "4222"
-                  },
-                  {
-                    for role in toset(["superuser", "reader", "admin"]) : "panfactum.com/${role}-role" =>
-                    vault_pki_secret_backend_role.pki_roles[role].name
-                  }
-                )
-              }
-            }
-          }
+          patchType          = "ApplyConfiguration"
+          applyConfiguration = { expression = "Object{metadata: Object.metadata{annotations: ${jsonencode(local.sts_annotations)}}}" }
         },
-
-        // volume claim templates can be updated so we need to remove the labels as they are frequently updated
         {
-          name = "replace-sts-volume-claim-template-labels"
-          match = {
-            any = [
-              {
-                resources = {
-                  kinds      = ["StatefulSet"]
-                  names      = [local.cluster_name]
-                  operations = ["CREATE", "UPDATE"]
-                }
-              }
-            ]
-          }
-          mutate = {
-            mutateExistingOnPolicyUpdate = false // This cannot be updated after creation
-            patchesJson6902 = yamlencode([
-              {
-                op   = "replace"
-                path = "/spec/volumeClaimTemplates/0/metadata/labels"
-                value = {
-                  "panfactum.com/pvc-group" = "${var.namespace}.${random_id.id.hex}" // This wont change and is required by the autoresizer
-                }
-              }
-            ])
-          }
+          patchType = "JSONPatch"
+          jsonPatch = { expression = "[JSONPatch{op: 'replace', path: '/spec/volumeClaimTemplates/0/metadata/labels', value: ${jsonencode(local.sts_volume_claim_labels)}}]" }
         }
       ]
-      webhookConfiguration = {
-        matchConditions = [
-          {
-            name       = "name"
-            expression = "request.name == '${local.cluster_name}'"
-          },
-          {
-            name       = "namespace"
-            expression = "request.namespace == '${var.namespace}'"
-          }
-        ]
-      }
     }
   })
 
@@ -419,7 +369,8 @@ resource "kubectl_manifest" "vpa" {
 ***************************************/
 
 module "pvc_annotator" {
-  source = "../kube_pvc_annotator"
+  source                       = "../kube_pvc_annotator"
+  kyverno_cel_policies_enabled = var.kyverno_cel_policies_enabled
 
   namespace = var.namespace
   config = {

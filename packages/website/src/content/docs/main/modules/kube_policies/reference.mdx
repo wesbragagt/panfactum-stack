@@ -6,6 +6,14 @@
 
 The following input variables are supported:
 
+### cluster\_wide\_pull\_through\_cache\_enabled
+
+Description: Use native Kubernetes 1.36 admission to apply the enabled ECR pull-through cache across all namespaces, including pods that opt out of Kyverno's cache mutation.
+
+Type: `bool`
+
+Default: `false`
+
 ### common\_env
 
 Description: Key-value pairs that will be injected into all containers in all pods in the cluster as environment variables
@@ -96,11 +104,11 @@ Default: `30`
 
 ### kyverno\_cel\_policies\_enabled
 
-Description: Use policies.kyverno.io/v1 CEL equivalents, required by Kyverno 1.20+.
+Description: Compatibility input for existing callers. Kyverno policies always use CEL.
 
 Type: `bool`
 
-Default: `false`
+Default: `true`
 
 ### panfactum\_scheduler\_enabled
 

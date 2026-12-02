@@ -44,6 +44,5 @@ output "kyverno_cel_policy_documents" {
   description = "CEL policies managed by this module."
   value = [
     for policy in [local.cel_exclude_new_pod_owned_pvcs, local.cel_exclude_existing_pod_owned_pvcs] : policy
-    if var.kyverno_cel_policies_enabled
   ]
 }

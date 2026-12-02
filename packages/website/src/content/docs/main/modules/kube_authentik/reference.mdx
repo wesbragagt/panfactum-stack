@@ -120,11 +120,11 @@ Default: `2`
 
 ### db\_kyverno\_cel\_policies\_enabled
 
-Description: Whether the database uses Kyverno CEL policies instead of the legacy Kyverno policies. Null uses the kube\_pg\_cluster default.
+Description: Compatibility input for existing callers. Kyverno policies always use CEL.
 
 Type: `bool`
 
-Default: `null`
+Default: `true`
 
 ### db\_max\_slot\_wal\_keep\_size\_gb
 

@@ -33,8 +33,8 @@ locals {
 
 output "kyverno_cel_cleanup_policy_documents" {
   description = "CEL cleanup policies managed by this module."
-  value = var.kyverno_cel_policies_enabled ? concat(
+  value = concat(
     var.gc_released_volumes_after_days > -1 ? [local.cel_released_pv_gc] : [],
     [local.cel_update_request_gc]
-  ) : []
+  )
 }

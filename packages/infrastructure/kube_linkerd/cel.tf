@@ -92,7 +92,7 @@ locals {
 }
 
 resource "kubectl_manifest" "cel_taint_cleanup" {
-  count             = var.kyverno_cel_policies_enabled ? 1 : 0
+  count             = 1
   yaml_body         = yamlencode(local.cel_taint_policy)
   server_side_apply = true
   force_conflicts   = true

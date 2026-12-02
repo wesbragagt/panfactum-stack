@@ -78,9 +78,15 @@ variable "cluster_subnet_ids" {
 }
 
 variable "kyverno_cel_policies_enabled" {
-  description = "Use policies.kyverno.io/v1 CEL policies, required by Kyverno 1.20+. Existing legacy policies must be migrated with a reviewed replacement plan."
+  description = "Compatibility input for existing callers. Kyverno policies always use CEL."
   type        = bool
-  default     = false
+  default     = true
+  nullable    = false
+
+  validation {
+    condition     = var.kyverno_cel_policies_enabled
+    error_message = "Kyverno policies require CEL. Remove this input or set it to true."
+  }
 }
 
 variable "public_issuer_enabled" {

@@ -98,37 +98,42 @@ module "namespace" {
 resource "kubectl_manifest" "cert_fixup" {
   count = var.vpa_enabled ? 1 : 0
   yaml_body = yamlencode({
-    apiVersion = "kyverno.io/v1"
-    kind       = "Policy"
+    apiVersion = "policies.kyverno.io/v1"
+    kind       = "NamespacedMutatingPolicy"
     metadata = {
       name      = "keda-cert-adjustments"
-      namespace = local.name
+      namespace = local.namespace
       labels    = data.pf_kube_labels.labels.labels
     }
     spec = {
-      useServerSideApply = true
-      rules = [
-        {
-          name = "fix-algo"
-          match = {
-            resources = {
-              kinds = ["cert-manager.io/v1/Certificate"]
-              names = ["keda-*"]
-            }
-          }
-          mutate = {
-            patchStrategicMerge = {
-              spec = {
-                privateKey = {
-                  algorithm      = "ECDSA",
-                  size           = 256
-                  rotationPolicy = "Always"
+      matchConstraints = {
+        resourceRules = [{
+          apiGroups   = ["cert-manager.io"]
+          apiVersions = ["v1"]
+          operations  = ["CREATE", "UPDATE"]
+          resources   = ["certificates"]
+        }]
+      }
+      matchConditions = [{
+        name       = "certificate-name"
+        expression = "object.metadata.name.startsWith('keda-')"
+      }]
+      mutations = [{
+        patchType = "ApplyConfiguration"
+        applyConfiguration = {
+          expression = <<-CEL
+            Object{
+              spec: Object.spec{
+                privateKey: Object.spec.privateKey{
+                  algorithm: "ECDSA",
+                  size: 256,
+                  rotationPolicy: "Always"
                 }
               }
             }
-          }
+          CEL
         }
-      ]
+      }]
     }
   })
   force_conflicts   = true

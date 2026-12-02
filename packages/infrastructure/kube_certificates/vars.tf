@@ -132,7 +132,13 @@ variable "kube_domain" {
 }
 
 variable "kyverno_cel_policies_enabled" {
-  description = "Use CEL policies to sync the CA bundle across namespaces."
+  description = "Compatibility input for existing callers. Kyverno policies always use CEL."
   type        = bool
-  default     = false
+  default     = true
+  nullable    = false
+
+  validation {
+    condition     = var.kyverno_cel_policies_enabled
+    error_message = "Kyverno policies require CEL. Remove this input or set it to true."
+  }
 }

@@ -20,6 +20,73 @@ locals {
       } }]
     }
   }
+  cel_vpa_adjustments = {
+    apiVersion = "policies.kyverno.io/v1"
+    kind       = "MutatingPolicy"
+    metadata   = { name = "${var.pg_cluster_namespace}-cnpg-vpa-adjustments-${local.cluster_name}", labels = data.pf_kube_labels.labels.labels }
+    spec = {
+      evaluation = { admission = { enabled = true }, mutateExisting = { enabled = true } }
+      matchConstraints = {
+        namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = var.pg_cluster_namespace } }
+        resourceRules = [{
+          apiGroups     = ["autoscaling.k8s.io"]
+          apiVersions   = ["v1"]
+          operations    = ["CREATE", "UPDATE"]
+          resources     = ["verticalpodautoscalers", "verticalpodautoscalers/status"]
+          resourceNames = [local.cluster_name]
+        }]
+      }
+      targetMatchConstraints = {
+        namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = var.pg_cluster_namespace } }
+        resourceRules     = [{ apiGroups = ["postgresql.cnpg.io"], apiVersions = ["v1"], operations = ["*"], resources = ["clusters"], resourceNames = [local.cluster_name] }]
+        expression        = "resource.Get('postgresql.cnpg.io/v1', 'clusters', ${jsonencode(var.pg_cluster_namespace)}, ${jsonencode(local.cluster_name)})"
+      }
+      variables = [
+        {
+          name       = "recommendation"
+          expression = "request.object.?status.?recommendation.?containerRecommendations.orValue([]).filter(c, c.containerName == 'postgres')[?0].?target.orValue({})"
+        },
+        {
+          name       = "memory"
+          expression = "quantity(variables.recommendation[?'memory'].orValue('${var.pg_minimum_memory_mb}Mi')).asApproximateFloat()"
+        },
+        {
+          name       = "cpu"
+          expression = "string(variables.recommendation[?'cpu'].orValue('${var.pg_minimum_cpu_millicores}m'))"
+        }
+      ]
+      mutations = [{
+        patchType = "ApplyConfiguration"
+        applyConfiguration = {
+          expression = <<-CEL
+            cel.bind(memory, variables.memory,
+              cel.bind(memoryRequest, string(int(memory / 1000.0 + 0.5)) + 'k',
+                cel.bind(currentCPU, quantity(object.spec.?resources.?requests[?'cpu'].orValue('0m')),
+                  cel.bind(recommendedCPU, quantity(variables.cpu),
+                    cel.bind(threshold, quantity('${var.pg_minimum_cpu_update_millicores}m'),
+                      Object{spec: Object.spec{
+                        resources: Object.spec.resources{
+                          requests: recommendedCPU.isGreaterThan(currentCPU.add(threshold)) || currentCPU.isGreaterThan(recommendedCPU.add(threshold)) ?
+                            {'memory': memoryRequest, 'cpu': variables.cpu} : {'memory': memoryRequest},
+                          limits: {'memory': string(int(memory / 900.0 + 0.5)) + 'k'}
+                        },
+                        postgresql: Object.spec.postgresql{parameters: {
+                          'shared_buffers': ${try(jsonencode(var.pg_parameters.shared_buffers), "string(int(memory * double(${var.pg_shared_buffers_percent / 100}) + 0.5)) + 'B'")},
+                          'work_mem': ${try(jsonencode(var.pg_parameters.work_mem), "string([int(memory * double(${var.pg_work_mem_percent / 100 / var.pg_max_connections}) + 0.5), 4194304].max()) + 'B'")},
+                          'maintenance_work_mem': ${try(jsonencode(var.pg_parameters.maintenance_work_mem), "string(int(memory * double(${var.pg_maintenance_work_mem_percent / 100}) + 0.5)) + 'B'")},
+                          'effective_cache_size': ${try(jsonencode(var.pg_parameters.effective_cache_size), "string(int(memory * double(${max((100 - var.pg_work_mem_percent - var.pg_maintenance_work_mem_percent - 10), var.pg_shared_buffers_percent) / 100}) + 0.5)) + 'B'")}
+                        }}
+                      }}
+                    )
+                  )
+                )
+              )
+            )
+          CEL
+        }
+      }]
+    }
+  }
   cel_backup_gc = {
     apiVersion = "policies.kyverno.io/v1"
     kind       = "DeletingPolicy"
@@ -70,14 +137,10 @@ locals {
   }
 }
 
-// The opt-in migration covers the canary's fixed resource budget. Fail closed
-// for VPA callers until their recommendation arithmetic is migrated as well.
-resource "terraform_data" "cel_compatibility" {
-  count = var.kyverno_cel_policies_enabled ? 1 : 0
+removed {
+  from = terraform_data.cel_compatibility
+
   lifecycle {
-    precondition {
-      condition     = !var.vpa_enabled
-      error_message = "CEL PostgreSQL policy migration currently requires vpa_enabled=false. Keep legacy policies for VPA consumers."
-    }
+    destroy = false
   }
 }

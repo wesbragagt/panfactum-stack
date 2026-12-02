@@ -20,49 +20,7 @@ data "pf_kube_labels" "labels" {
 }
 
 resource "kubectl_manifest" "sync_secret" {
-  yaml_body = var.kyverno_cel_policies_enabled ? yamlencode(local.cel_policy) : yamlencode({
-    apiVersion = "kyverno.io/v1"
-    kind       = "ClusterPolicy"
-    metadata = {
-      name   = local.policy_name
-      labels = data.pf_kube_labels.labels.labels
-    }
-    spec = {
-      rules = [
-        { for k, v in {
-          name = "sync-secret"
-          match = {
-            any = [{
-              resources = { for k, v in {
-                kinds = ["Namespace"]
-                names = length(var.destination_namespaces) > 0 ? var.destination_namespaces : null
-              } : k => v if v != null }
-            }]
-          }
-          exclude = length(var.excluded_namespaces) > 0 ? {
-            any = [{
-              resources = {
-                names = var.excluded_namespaces
-              }
-            }]
-          } : null
-          generate = {
-
-            apiVersion       = "v1"
-            kind             = "Secret"
-            name             = var.secret_name
-            namespace        = "{{request.object.metadata.name}}"
-            synchronize      = true
-            generateExisting = true
-            clone = {
-              namespace = var.secret_namespace
-              name      = var.secret_name
-            }
-          }
-        } : k => v if v != null }
-      ]
-    }
-  })
+  yaml_body = yamlencode(local.cel_policy)
 
   force_conflicts   = true
   server_side_apply = true

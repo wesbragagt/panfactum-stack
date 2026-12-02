@@ -26,5 +26,5 @@ locals {
 
 output "kyverno_cel_policy_documents" {
   description = "CEL policy managed by this module."
-  value       = var.kyverno_cel_policies_enabled ? [local.cel_local_volume_type] : []
+  value       = [local.cel_local_volume_type]
 }

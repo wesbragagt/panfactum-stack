@@ -1,13 +1,4 @@
 locals {
-  common_env_context = [
-    {
-      name = "termSeconds"
-      variable = {
-        value    = "{{ request.object.spec.terminationGracePeriodSeconds }}"
-        jmesPath = "to_string(@)" // This is necessary b/c otherwise this is interpreted as a number and causes pods to fail to launch
-      }
-    }
-  ]
 
   // These are injected in REVERSE order
   common_env = concat(
@@ -21,24 +12,24 @@ locals {
     } }],
     [
       {
-        name  = "CONTAINER_IMAGE"
-        value = "{{ element.image }}"
+        name       = "CONTAINER_IMAGE"
+        expression = "c.image"
       },
       {
-        name  = "CONTAINER_IMAGE_TAG"
-        value = "{{ '{{element.image}}' | split(@, ':') | [-1:] | [0] }}"
+        name       = "CONTAINER_IMAGE_TAG"
+        expression = "c.image.split(':')[size(c.image.split(':')) - 1]"
       },
       {
-        name  = "CONTAINER_IMAGE_REPO"
-        value = "{{ '{{element.image}}' | split(@, '/') | [1:] | join('/', @)}}"
+        name       = "CONTAINER_IMAGE_REPO"
+        expression = "c.image.split('/').slice(1, size(c.image.split('/'))).join('/')"
       },
       {
-        name  = "CONTAINER_IMAGE_REGISTRY"
-        value = "{{ '{{element.image}}' | split(@, '/') | [0] }}"
+        name       = "CONTAINER_IMAGE_REGISTRY"
+        expression = "c.image.split('/')[0]"
       },
       {
-        name  = "POD_TERMINATION_GRACE_PERIOD_SECONDS"
-        value = "{{ termSeconds }}"
+        name       = "POD_TERMINATION_GRACE_PERIOD_SECONDS"
+        expression = "string(object.spec.?terminationGracePeriodSeconds.orValue(30))"
       },
       {
         name = "POD_IP"
@@ -59,12 +50,12 @@ locals {
         }
       },
       {
-        name  = "POD_NAMESPACE"
-        value = "{{ request.object.metadata.namespace }}"
+        name       = "POD_NAMESPACE"
+        expression = "request.namespace"
       },
       {
-        name  = "NAMESPACE"
-        value = "{{ request.object.metadata.namespace }}"
+        name       = "NAMESPACE"
+        expression = "request.namespace"
       },
       {
         name = "POD_SERVICE_ACCOUNT"
@@ -143,202 +134,6 @@ locals {
       }
     ]
   )
-
-  rule_add_environment_variables = var.environment_variable_injection_enabled ? [
-    {
-      name  = "ensure-env-array"
-      match = local.match_any_pod_create
-      mutate = {
-        foreach = [
-          {
-            list = "request.object.spec.containers"
-            patchStrategicMerge = {
-              spec = {
-                containers = [{
-                  "(name)" = "{{ element.name }}"
-                  env      = []
-                }]
-              }
-            }
-          }
-        ]
-      }
-    },
-    {
-      name  = "ensure-env-array-init-containers"
-      match = local.match_any_pod_create
-      preconditions = {
-        all = [{
-          key      = "{{ request.object.spec.initContainers[] || `[]` | length(@) }}"
-          operator = "GreaterThanOrEquals"
-          value    = 1
-        }]
-      }
-      mutate = {
-        foreach = [
-          {
-            list = "request.object.spec.initContainers"
-            patchStrategicMerge = {
-              spec = {
-                initContainers = [{
-                  "(name)" = "{{ element.name }}"
-                  env      = []
-                }]
-              }
-            }
-          }
-        ]
-      }
-    },
-    {
-      name    = "add-environment-variables"
-      match   = local.match_any_pod_create
-      context = local.common_env_context
-      exclude = {
-        any = [
-          {
-            resources = {
-              selector = {
-                matchLabels = {
-                  "panfactum.com/inject-env-enabled" = "false"
-                }
-              }
-            }
-          }
-        ]
-      }
-      mutate = {
-        foreach = concat(
-          [for env in local.common_env :
-            {
-              list = "request.object.spec.containers"
-              preconditions = {
-                any = [{
-                  key      = "{{ length(element.env[?(@.name=='${env.name}')]) }}"
-                  operator = "Equals"
-                  value    = 0
-                }]
-              }
-              patchesJson6902 = yamlencode([
-                {
-                  op    = "add"
-                  path  = "/spec/containers/{{elementIndex}}/env/0"
-                  value = env
-                }
-              ])
-            }
-            ], [
-            // Note: This has to be a patchStrategicMerge because of the 
-            // fact that the VPA mutation happens AFTER the first kyverno mutate
-            // due to webhook ordering, so this actually gets applied twice.
-            // The default patchesJson6902 logic has protection against
-            // overriding variables if they already exist
-            {
-              list = "request.object.spec.containers"
-              context = [
-                {
-                  name = "memoryRequestMb"
-                  variable = {
-                    value    = "{{ element.resources.requests.memory || '0' }}"
-                    jmesPath = "floor(divide(@, '1000000'))"
-                  }
-                }
-              ]
-              patchStrategicMerge = {
-                spec = {
-                  containers = [{
-                    name = "{{ element.name }}"
-                    env = [{
-                      name  = "NODE_OPTIONS"
-                      value = "--max-old-space-size={{ memoryRequestMb }}"
-                    }]
-                  }]
-                }
-              }
-            }
-          ]
-        )
-      }
-    },
-    {
-      name    = "add-environment-variables-init-containers"
-      match   = local.match_any_pod_create
-      context = local.common_env_context
-      exclude = {
-        any = [
-          {
-            resources = {
-              selector = {
-                matchLabels = {
-                  "panfactum.com/inject-env-enabled" = "false"
-                }
-              }
-            }
-          }
-        ]
-      }
-      preconditions = {
-        all = [{
-          key      = "{{ request.object.spec.initContainers[] || `[]` | length(@) }}"
-          operator = "GreaterThanOrEquals"
-          value    = 1
-        }]
-      }
-      mutate = {
-        foreach = concat(
-          [for env in local.common_env :
-            {
-              list = "request.object.spec.initContainers"
-              preconditions = {
-                any = [{
-                  key      = "{{ length(element.env[?(@.name=='${env.name}')]) }}"
-                  operator = "Equals"
-                  value    = 0
-                }]
-              }
-              //context = local.common_for_each_context
-              patchesJson6902 = yamlencode([
-                {
-                  op    = "add"
-                  path  = "/spec/initContainers/{{elementIndex}}/env/0"
-                  value = env
-                }
-              ])
-            }
-            ], [
-            // Note: This has to be a patchStrategicMerge because of the 
-            // fact that the VPA mutation happens AFTER the first kyverno mutate
-            // due to webhook ordering, so this actually gets applied twice.
-            // The default patchesJson6902 logic has protection against
-            // overriding variables if they already exist
-            {
-              list = "request.object.spec.initContainers"
-              context = [
-                {
-                  name = "memoryRequestMb"
-                  variable = {
-                    value    = "{{ element.resources.requests.memory || '0' }}"
-                    jmesPath = "floor(divide(@, '1000000'))"
-                  }
-                }
-              ]
-              patchStrategicMerge = {
-                spec = {
-                  initContainers = [{
-                    name = "{{ element.name }}"
-                    env = [{
-                      name  = "NODE_OPTIONS"
-                      value = "--max-old-space-size={{ memoryRequestMb }}"
-                    }]
-                  }]
-                }
-              }
-            }
-          ]
-        )
-      }
-    },
-  ] : [null, null, null, null]
 }
 
 resource "kubernetes_secret" "common" {

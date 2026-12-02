@@ -89,7 +89,13 @@ variable "gc_released_volumes_after_days" {
 }
 
 variable "kyverno_cel_policies_enabled" {
-  description = "Use policies.kyverno.io/v1 CEL equivalents, required by Kyverno 1.20+."
+  description = "Compatibility input for existing callers. Kyverno policies always use CEL."
   type        = bool
-  default     = false
+  default     = true
+  nullable    = false
+
+  validation {
+    condition     = var.kyverno_cel_policies_enabled
+    error_message = "Kyverno policies require CEL. Remove this input or set it to true."
+  }
 }

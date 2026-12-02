@@ -407,44 +407,49 @@ resource "kubectl_manifest" "crds" {
 resource "kubectl_manifest" "cert_fixup" {
   count = var.vpa_enabled ? 1 : 0
   yaml_body = yamlencode({
-    apiVersion = "kyverno.io/v1"
-    kind       = "Policy"
+    apiVersion = "policies.kyverno.io/v1"
+    kind       = "NamespacedMutatingPolicy"
     metadata = {
       name      = "alb-cert-adjustments"
-      namespace = local.name
+      namespace = local.namespace
       labels    = data.pf_kube_labels.labels.labels
     }
     spec = {
-      useServerSideApply = true
-      rules = [
-        {
-          name = "fix-certs"
-          match = {
-            resources = {
-              kinds = ["cert-manager.io/v1/Certificate"]
-              names = ["aws-load-balancer-*"]
-            }
-          }
-          mutate = {
-            patchStrategicMerge = {
-              spec = {
-                issuerRef = {
-                  group = "cert-manager.io"
-                  kind  = "ClusterIssuer"
-                  name  = "internal"
-                }
-                duration    = "24h0m0s"
-                renewBefore = "16h0m0s"
-                privateKey = {
-                  algorithm      = "ECDSA",
-                  size           = 256
-                  rotationPolicy = "Always"
+      matchConstraints = {
+        resourceRules = [{
+          apiGroups   = ["cert-manager.io"]
+          apiVersions = ["v1"]
+          operations  = ["CREATE", "UPDATE"]
+          resources   = ["certificates"]
+        }]
+      }
+      matchConditions = [{
+        name       = "certificate-name"
+        expression = "object.metadata.name.startsWith('aws-load-balancer-')"
+      }]
+      mutations = [{
+        patchType = "ApplyConfiguration"
+        applyConfiguration = {
+          expression = <<-CEL
+            Object{
+              spec: Object.spec{
+                  issuerRef: Object.spec.issuerRef{
+                    group: "cert-manager.io",
+                    kind: "ClusterIssuer",
+                    name: "internal"
+                  },
+                  duration: "24h0m0s",
+                  renewBefore: "16h0m0s",
+                privateKey: Object.spec.privateKey{
+                  algorithm: "ECDSA",
+                  size: 256,
+                  rotationPolicy: "Always"
                 }
               }
             }
-          }
+          CEL
         }
-      ]
+      }]
     }
   })
   force_conflicts   = true

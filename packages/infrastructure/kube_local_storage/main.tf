@@ -50,38 +50,7 @@ resource "kubectl_manifest" "manifests" {
 # carries `volumeType: local`; it ignores the StorageClass parameter (proven on v0.0.37), so every PVC of this
 # class is annotated at admission.
 resource "kubectl_manifest" "local_volume_type" {
-  yaml_body = var.kyverno_cel_policies_enabled ? yamlencode(local.cel_local_volume_type) : yamlencode({
-    apiVersion = "kyverno.io/v1"
-    kind       = "ClusterPolicy"
-    metadata   = { name = "local-path-pvc-volume-type-local" }
-    spec = {
-      rules = [{
-        name = "annotate-volume-type-local"
-        match = {
-          any = [{ resources = { kinds = ["PersistentVolumeClaim"], operations = ["CREATE"] } }]
-        }
-        preconditions = {
-          any = concat(
-            [{
-              key      = "{{ request.object.spec.storageClassName || '' }}"
-              operator = "Equals"
-              value    = var.storage_class_name
-            }],
-            var.default_storage_class_enabled ? [{
-              key      = "{{ request.object.spec.storageClassName || '' }}"
-              operator = "Equals"
-              value    = ""
-            }] : []
-          )
-        }
-        mutate = {
-          patchStrategicMerge = {
-            metadata = { annotations = { "+(volumeType)" = "local" } }
-          }
-        }
-      }]
-    }
-  })
+  yaml_body         = yamlencode(local.cel_local_volume_type)
   server_side_apply = true
   force_conflicts   = true
   depends_on        = [kubectl_manifest.manifests]

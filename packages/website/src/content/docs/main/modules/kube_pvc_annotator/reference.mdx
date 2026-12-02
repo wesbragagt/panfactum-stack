@@ -8,8 +8,7 @@ The following input variables are supported:
 
 ### config
 
-Description: The top-level keys are the panfactum.com/pvc-group label values and the values are the corresponding labels
-and annotations to apply to all PVCs in the group.
+Description: The top-level keys are the panfactum.com/pvc-group label values and the values are the corresponding labels and annotations to apply to all PVCs in the group.
 
 Type:
 
@@ -22,6 +21,14 @@ map(object({
 
 Default: n/a
 
+### kyverno\_cel\_policies\_enabled
+
+Description: Compatibility input for existing callers. Kyverno policies always use CEL.
+
+Type: `bool`
+
+Default: `true`
+
 ### namespace
 
 Description: The namespace the cluster is in
@@ -32,16 +39,22 @@ Default: n/a
 
 ## Outputs
 
-No outputs.
+The following outputs are exported:
+
+### cel\_policy\_document
+
+Description: CEL policy manifest for migration validation.
 
 ## Providers
 
 The following providers are needed by this module:
 
-- [kubectl](https://registry.terraform.io/providers/alekc/kubectl/2.1.6/docs) (2.1.6)
+- [kubectl](https://registry.terraform.io/providers/alekc/kubectl/3.0.1/docs) (3.0.1)
 
-- [kubernetes](https://registry.terraform.io/providers/hashicorp/kubernetes/2.35.0/docs) (2.35.0)
+- [kubernetes](https://registry.terraform.io/providers/hashicorp/kubernetes/3.5.0/docs) (3.5.0)
 
 - [pf](https://registry.terraform.io/providers/panfactum/pf/0.0.7/docs) (0.0.7)
 
-{/* eslint-enable import-x/order */} {/* lint enable no-duplicate-headings */}
+{/* eslint-enable import-x/order */}
+
+{/* lint enable no-duplicate-headings */}
