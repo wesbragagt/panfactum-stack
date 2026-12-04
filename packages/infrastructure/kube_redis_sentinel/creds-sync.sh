@@ -22,17 +22,17 @@ while true; do
   USERS_SRC=$(echo "$ACL_RULES_SRC" | grep -oP '^\S+')
 
   # Ensure that the kubernetes users managed by VSO exist. If not, force recreate them by deleting their creds secrets.
-  if ! echo "$USERS_SRC" | grep -q "V_KUBERNETES-${REDIS_NAMESPACE^^}-${REDIS_STS_NAME^^}_SUPERUSER"; then
+  if [[ $USERS_SRC != *"V_KUBERNETES-${REDIS_NAMESPACE^^}-${REDIS_STS_NAME^^}_SUPERUSER"* ]]; then
     echo "VSO superuser user does not exist. Recreating..." >&3
     kubectl -n "$REDIS_NAMESPACE" delete secret "$REDIS_STS_NAME-superuser-creds" >/dev/null
     sleep 5
     continue
-  elif ! echo "$USERS_SRC" | grep -q "V_KUBERNETES-${REDIS_NAMESPACE^^}-${REDIS_STS_NAME^^}_ADMIN"; then
+  elif [[ $USERS_SRC != *"V_KUBERNETES-${REDIS_NAMESPACE^^}-${REDIS_STS_NAME^^}_ADMIN"* ]]; then
     echo "VSO admin user does not exist. Recreating..." >&3
     kubectl -n "$REDIS_NAMESPACE" delete secret "$REDIS_STS_NAME-admin-creds" >/dev/null
     sleep 5
     continue
-  elif ! echo "$USERS_SRC" | grep -q "V_KUBERNETES-${REDIS_NAMESPACE^^}-${REDIS_STS_NAME^^}_READER"; then
+  elif [[ $USERS_SRC != *"V_KUBERNETES-${REDIS_NAMESPACE^^}-${REDIS_STS_NAME^^}_READER"* ]]; then
     echo "VSO reader user does not exist. Recreating..." >&3
     kubectl -n "$REDIS_NAMESPACE" delete secret "$REDIS_STS_NAME-reader-creds" >/dev/null
     sleep 5
