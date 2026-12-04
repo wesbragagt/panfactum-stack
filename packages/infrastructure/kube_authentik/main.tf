@@ -151,8 +151,6 @@ module "redis" {
   monitoring_enabled                   = var.monitoring_enabled
   panfactum_scheduler_enabled          = var.panfactum_scheduler_enabled
   instance_type_anti_affinity_required = false // Not needed; a small chance of disruption is entirely fine
-  // Authentik uses the root user; Vault-issued ACL users vanish on every Redis restart.
-  creds_syncer_enabled = false
 }
 
 /***************************************
@@ -282,14 +280,20 @@ resource "helm_release" "authentik" {
             value = try(module.redis[0].redis_master_host, "")
           },
           {
-            name  = "AUTHENTIK_REDIS__USERNAME"
-            value = try(module.redis[0].root_name, "")
+            name = "AUTHENTIK_REDIS__USERNAME"
+            valueFrom = {
+              secretKeyRef = {
+                name     = try(module.redis[0].superuser_creds_secret, "")
+                key      = "username"
+                optional = false
+              }
+            }
           },
           {
             name = "AUTHENTIK_REDIS__PASSWORD"
             valueFrom = {
               secretKeyRef = {
-                name     = try(module.redis[0].root_creds_secret, "")
+                name     = try(module.redis[0].superuser_creds_secret, "")
                 key      = "password"
                 optional = false
               }
