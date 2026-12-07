@@ -13,6 +13,17 @@ variable "domain" {
   type        = string
 }
 
+variable "additional_domains" {
+  description = "Extra domains whose *.<domain> HTTPS listeners share the TLS certificate."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = !contains(var.additional_domains, var.domain)
+    error_message = "additional_domains must not include domain."
+  }
+}
+
 variable "enable_public_load_balancer" {
   description = "Provision an AWS Network Load Balancer for the HTTPS Gateway. Disable to serve HTTPS through a ClusterIP Service."
   type        = bool

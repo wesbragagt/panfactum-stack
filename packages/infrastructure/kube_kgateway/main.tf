@@ -143,11 +143,11 @@ resource "kubectl_manifest" "gateway" {
         port          = var.local_http_port
         hostname      = "*.${var.domain}"
         allowedRoutes = { namespaces = { from = "All" } }
-        }], [{
-        name     = "https"
+        }], [for domain in concat([var.domain], var.additional_domains) : {
+        name     = domain == var.domain ? "https" : "https-${replace(domain, ".", "-")}"
         protocol = "HTTPS"
         port     = 443
-        hostname = "*.${var.domain}"
+        hostname = "*.${domain}"
         tls = {
           mode            = "Terminate"
           certificateRefs = [{ name = var.tls_secret_name, namespace = var.tls_secret_namespace }]
