@@ -81,7 +81,7 @@ class PfBootstrapTalosTests(unittest.TestCase):
     def register(self, *options, name="a", env="a", profile="prof-a"):
         """Register, then build and merge from fake outputs, as an operator does after the first apply."""
         result = self.run_cli("register", "--cluster", name, "--module", str(self.root / "environments" / env),
-                              "--region", "us-east-2", "--profile", profile, *options)
+                              "--profile", profile, *options)
         if result.returncode:
             return result
         public = "--bootstrap-public" in options
@@ -99,7 +99,7 @@ class PfBootstrapTalosTests(unittest.TestCase):
         # The stub records any call; register must not run terragrunt.
         (self.tmp / "bin/terragrunt").write_text('#!/bin/sh\ntouch "$0.called"\nexit 1\n')
         result = self.run_cli("register", "--cluster", "a", "--module", str(self.root / "environments/a"),
-                              "--region", "us-east-2", "--profile", "prof-a")
+                              "--profile", "prof-a")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("pf-update-kube-talos --build --module", result.stdout)
         self.assertEqual((self.kube / "config.talos.yaml").read_text(), "clusters:\n  - module: a\n")
@@ -110,12 +110,12 @@ class PfBootstrapTalosTests(unittest.TestCase):
 
     def test_register_rerun_changes_no_files(self):
         self.assertEqual(self.run_cli("register", "--cluster", "a", "--module", str(self.root / "environments/a"),
-                                      "--region", "us-east-2", "--profile", "prof-a").returncode, 0)
+                                      "--profile", "prof-a").returncode, 0)
         before = {path.name: (path.read_bytes(), path.stat().st_mtime_ns)
                   for path in (self.kube / "config.talos.yaml", self.user_file())}
         time.sleep(0.05)
         result = self.run_cli("register", "--cluster", "a", "--module", str(self.root / "environments/a"),
-                              "--region", "us-east-2", "--profile", "other")
+                              "--profile", "other")
         self.assertEqual(result.returncode, 0, result.stderr)
         after = {path.name: (path.read_bytes(), path.stat().st_mtime_ns)
                  for path in (self.kube / "config.talos.yaml", self.user_file())}
@@ -123,8 +123,7 @@ class PfBootstrapTalosTests(unittest.TestCase):
 
     def test_register_rejects_module_outside_environments(self):
         (self.root / "other").mkdir()
-        result = self.run_cli("register", "--cluster", "a", "--module", str(self.root / "other"),
-                              "--region", "us-east-2")
+        result = self.run_cli("register", "--cluster", "a", "--module", str(self.root / "other"))
         self.assertEqual(result.returncode, 1)
         self.assertIn("must be under", result.stderr)
         self.assertFalse((self.kube / "config.talos.yaml").exists())
@@ -166,13 +165,42 @@ class PfBootstrapTalosTests(unittest.TestCase):
                          "- name: x\n  aws_profile: px\n- name: a\n  aws_profile: prof-a\n")
         self.assertEqual(self.user_profiles(), {"x": "px", "a": "prof-a"})
 
+    def test_bootstrap_public_updates_an_existing_yaml_entry_and_keeps_its_profile(self):
+        self.kube.mkdir()
+        self.user_file().write_text("# mine\nclusters:\n  - name: x\n    aws_profile: px\n"
+                                    "  - name: a\n    aws_profile: prof-a\n")
+        result = self.run_cli("register", "--cluster", "a", "--module", str(self.root / "environments/a"),
+                              "--profile", "other", "--bootstrap-public")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.user_file().read_text(),
+                         "# mine\nclusters:\n  - name: x\n    aws_profile: px\n"
+                         "  - name: a\n    aws_profile: prof-a\n    transport: bootstrap_public\n")
+
+    def test_bootstrap_public_updates_an_existing_json_entry_and_keeps_its_profile(self):
+        self.kube.mkdir()
+        self.user_file().write_text(json.dumps({"clusters": [{"name": "a", "aws_profile": "prof-a"}]}))
+        result = self.run_cli("register", "--cluster", "a", "--module", str(self.root / "environments/a"),
+                              "--profile", "other", "--bootstrap-public")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.user_file().read_text())["clusters"],
+                         [{"name": "a", "aws_profile": "prof-a", "transport": "bootstrap_public"}])
+
+    def test_existing_entry_without_bootstrap_public_keeps_file_bytes(self):
+        self.kube.mkdir()
+        self.user_file().write_text("clusters:\n  - name: a\n    aws_profile: prof-a\n    transport: vpn\n")
+        before = self.user_file().read_bytes()
+        result = self.run_cli("register", "--cluster", "a", "--module", str(self.root / "environments/a"),
+                              "--profile", "other")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.user_file().read_bytes(), before)
+
     def test_default_kube_dir_is_repo_root_from_subdirectory(self):
         # Terragrunt hooks run from a nested cache directory without KUBE_DIR.
         del self.env["KUBE_DIR"]
         nested = self.root / "environments/a/.terragrunt-cache/x"
         nested.mkdir(parents=True)
         result = subprocess.run(["python3", str(SCRIPT), "register", "--cluster", "a",
-                                 "--module", str(self.root / "environments/a"), "--region", "us-east-2",
+                                 "--module", str(self.root / "environments/a"),
                                  "--profile", "prof-a"], cwd=nested, env=self.env,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -193,7 +221,7 @@ class PfBootstrapTalosTests(unittest.TestCase):
         module = linked / "environments/a"
         module.mkdir(parents=True)
         result = subprocess.run(["python3", str(linked / "scripts/pf-bootstrap-talos"), "register", "--cluster", "a",
-                                 "--module", str(module), "--region", "us-east-2"], cwd=module,
+                                 "--module", str(module)], cwd=module,
                                 env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((linked / ".kube").exists())
@@ -486,7 +514,7 @@ class PfBootstrapTalosTests(unittest.TestCase):
         self.assertEqual(self.register(name="old", env="b").returncode, 0)
         (self.root / "environments/b/outputs.json").write_text("{}")
         subprocess.run(["python3", str(SCRIPT), "register", "--cluster", "new",
-                        "--module", str(self.root / "environments/a"), "--region", "us-east-2"],
+                        "--module", str(self.root / "environments/a")],
                        cwd=self.root, env=self.env, check=True, capture_output=True)
         self.write_outputs("a", "new")
         modules, users = self.kube / "config.talos.yaml", self.user_file()

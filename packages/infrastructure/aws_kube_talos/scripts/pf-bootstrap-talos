@@ -365,6 +365,37 @@ def append_user_entry(text, name, profile, transport=None):
     return text + (f"{pad}  transport: {transport}\n" if transport else "")
 
 
+def set_user_transport(text, path, name, transport):
+    """Set one entry's transport and leave its other lines in place."""
+    if text.lstrip().startswith(("{", "[")):
+        data = json.loads(text)
+        entries = data if isinstance(data, list) else data.setdefault("clusters", [])
+        for entry in entries:
+            if entry["name"] == name:
+                entry["transport"] = transport
+        return dump(data).decode()
+    lines = text.splitlines(keepends=True)
+    starts = [i for i, raw in enumerate(lines) if raw.split(" #")[0].strip().startswith("- ")]
+    keys = ("name", "aws_profile", "transport", "iam_profile")
+    for entry, start, end in zip(parse_block_list(text, path, keys), starts, [*starts[1:], len(lines)]):
+        if entry["name"] != name:
+            continue
+        for i in range(start, end):
+            if lines[i].split(" #")[0].strip().removeprefix("- ").startswith("transport:"):
+                indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+                dash = "- " if lines[i].lstrip().startswith("- ") else ""
+                lines[i] = f"{indent}{dash}transport: {transport}\n"
+                return "".join(lines)
+        last = max(i for i in range(start, end)
+                   if (body := lines[i].split(" #")[0].strip()) and not body.startswith("#"))
+        if not lines[last].endswith("\n"):
+            lines[last] += "\n"
+        indent = lines[start][:len(lines[start]) - len(lines[start].lstrip())] + "  "
+        lines.insert(last + 1, f"{indent}transport: {transport}\n")
+        return "".join(lines)
+    return text
+
+
 def append_module_entry(text, module):
     """Add `- module:` under `clusters:`, creating the key when the file has none."""
     if any(entry.get("module") == module for entry in parse_block_list(text, MODULES, ("module",))):
@@ -400,9 +431,14 @@ def cmd_register(args):
         atomic_write(modules_path, updated.encode())
     user_path = directory / USER
     operators = read_user(user_path)
-    if args.cluster not in operators:
+    text = user_path.read_text() if user_path.exists() else ""
+    if args.cluster in operators:
+        if args.bootstrap_public:
+            updated = set_user_transport(text, user_path, args.cluster, "bootstrap_public")
+            if updated != text:
+                atomic_write(user_path, updated.encode())
+    else:
         profile = args.profile or os.environ.get("AWS_PROFILE")
-        text = user_path.read_text() if user_path.exists() else ""
         if text.lstrip().startswith(("{", "[")):
             data = json.loads(text)
             entries = data if isinstance(data, list) else data.setdefault("clusters", [])
@@ -512,10 +548,9 @@ def main():
     reg = sub.add_parser("register", help="add a cluster's module and user entries after its first apply")
     reg.add_argument("--cluster", required=True)
     reg.add_argument("--module", type=Path, required=True)
-    reg.add_argument("--region", required=True)
     reg.add_argument("--profile")
     reg.add_argument("--bootstrap-public", action="store_true",
-                     help="set transport bootstrap_public on a new user entry")
+                     help="set transport bootstrap_public on the cluster's user entry, new or existing")
     reg.set_defaults(run=cmd_register)
     ret = sub.add_parser("retire", help="remove a destroyed cluster's registration and generated contexts")
     ret.add_argument("--cluster", required=True)

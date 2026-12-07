@@ -221,7 +221,7 @@ Nothing updates these files during an apply. Run the commands in this step after
 1. After the first successful apply, run `register` as a superuser, the same role as `pf-update-kube --build`:
 
    ```sh
-   python3 <module>/scripts/pf-bootstrap-talos register --cluster my-cluster --module <caller> --region <region> --profile <aws-profile>
+   python3 <module>/scripts/pf-bootstrap-talos register --cluster my-cluster --module <caller> --profile <aws-profile>
    ```
 
    It appends the module path to `.kube/config.talos.yaml` and the cluster to `.kube/config.talos.user.yaml`. The profile defaults to `AWS_PROFILE`. Add `--bootstrap-public` when the first apply used `PF_TALOS_TRANSPORT=bootstrap_public`, so the new user entry gets that transport. It makes no AWS calls and writes no kubeconfig. Next, build the cluster's entry and contexts, then commit `.kube/config.talos.yaml` and `.kube/cluster_info.talos`. The `.kube/.gitignore` must contain `!config.talos.yaml` and `!cluster_info.talos`.
