@@ -885,7 +885,7 @@ resource "kubectl_manifest" "vpa_loki_write" {
     }
     spec = {
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -923,7 +923,7 @@ resource "kubectl_manifest" "vpa_loki_backend" {
         }]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -961,7 +961,7 @@ resource "kubectl_manifest" "vpa_loki_read" {
         }]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -991,7 +991,7 @@ resource "kubectl_manifest" "vpa_loki_canary" {
     }
     spec = {
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"

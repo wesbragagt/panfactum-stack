@@ -153,7 +153,7 @@ resource "kubectl_manifest" "vpa" {
         name       = var.name
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"

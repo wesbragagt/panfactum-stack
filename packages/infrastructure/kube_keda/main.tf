@@ -329,7 +329,7 @@ resource "kubectl_manifest" "vpa_operator" {
     }
     spec = {
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -360,7 +360,7 @@ resource "kubectl_manifest" "vpa_metrics_server" {
     }
     spec = {
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -390,7 +390,7 @@ resource "kubectl_manifest" "vpa_webhooks" {
     }
     spec = {
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"

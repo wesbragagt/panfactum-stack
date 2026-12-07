@@ -456,7 +456,7 @@ resource "kubectl_manifest" "vpa_operator" {
     }
     spec = {
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -496,7 +496,7 @@ resource "kubectl_manifest" "vpa_node" {
         }]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"

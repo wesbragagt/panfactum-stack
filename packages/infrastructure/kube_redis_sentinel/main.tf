@@ -457,7 +457,7 @@ resource "kubectl_manifest" "vpa" {
         name       = "${random_id.id.hex}-node"
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"

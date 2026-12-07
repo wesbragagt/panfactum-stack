@@ -651,7 +651,7 @@ resource "kubectl_manifest" "vpa_admission_controller" {
         name       = "kyverno-admission-controller"
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -689,7 +689,7 @@ resource "kubectl_manifest" "vpa_background_controller" {
         name       = "kyverno-background-controller"
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -723,7 +723,7 @@ resource "kubectl_manifest" "vpa_cleanup_controller" {
     }
     spec = {
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"

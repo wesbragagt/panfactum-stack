@@ -563,7 +563,7 @@ resource "kubectl_manifest" "vpa_controller" {
         }]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -623,7 +623,7 @@ resource "kubectl_manifest" "vpa_server" {
         }]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -774,7 +774,7 @@ resource "kubectl_manifest" "vpa_events_controller" {
     }
     spec = {
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
@@ -827,7 +827,7 @@ resource "kubectl_manifest" "vpa_webhook" {
     }
     spec = {
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"

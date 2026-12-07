@@ -1314,7 +1314,7 @@ resource "kubectl_manifest" "vpa_webapp" {
         ]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [
           {
             resources         = ["cpu", "memory"]
@@ -1356,7 +1356,7 @@ resource "kubectl_manifest" "vpa_server" {
         ]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [
           {
             resources         = ["cpu", "memory"]
@@ -1398,7 +1398,7 @@ resource "kubectl_manifest" "vpa_worker" {
         ]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [
           {
             resources         = ["cpu", "memory"]
@@ -1440,7 +1440,7 @@ resource "kubectl_manifest" "vpa_connector_builder" {
         ]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [
           {
             resources         = ["cpu", "memory"]
@@ -1482,7 +1482,7 @@ resource "kubectl_manifest" "vpa_cron" {
         ]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [
           {
             resources         = ["cpu", "memory"]
@@ -1524,7 +1524,7 @@ resource "kubectl_manifest" "vpa_pod_sweeper" {
         ]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [
           {
             resources         = ["cpu", "memory"]
@@ -1566,7 +1566,7 @@ resource "kubectl_manifest" "vpa_temporal" {
         ]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [
           {
             resources         = ["cpu", "memory"]
@@ -1608,7 +1608,7 @@ resource "kubectl_manifest" "vpa_workload_api_server" {
         ]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [
           {
             resources         = ["cpu", "memory"]
@@ -1650,7 +1650,7 @@ resource "kubectl_manifest" "vpa_workload_launcher" {
         ]
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [
           {
             resources         = ["cpu", "memory"]

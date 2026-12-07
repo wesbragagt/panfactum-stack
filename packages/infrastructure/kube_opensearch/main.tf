@@ -988,7 +988,7 @@ resource "kubectl_manifest" "vpa" {
         name       = local.dashboards_name
       }
       updatePolicy = {
-        updateMode = "Auto"
+        updateMode = "InPlaceOrRecreate"
         evictionRequirements = [{
           resources         = ["cpu", "memory"]
           changeRequirement = "TargetHigherThanRequests"
