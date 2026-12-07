@@ -203,6 +203,12 @@ variable "monitoring_etcd_enabled" {
   default     = false
 }
 
+variable "talos_control_plane_ips" {
+  description = "Private IPs of Talos controllers. When set, Prometheus scrapes etcd on port 2381 and the kube-scheduler and kube-controller-manager static pods. The controllers must expose these metrics (aws_kube_talos monitoring_enabled)."
+  type        = list(string)
+  default     = []
+}
+
 variable "additional_tracked_resource_labels" {
   description = "Kubernetes resource labels to include in metric labels"
   type        = list(string)

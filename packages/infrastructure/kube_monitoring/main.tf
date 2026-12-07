@@ -42,6 +42,8 @@ locals {
   name      = "monitoring"
   namespace = module.namespace.namespace
 
+  talos_control_plane_monitoring = length(var.talos_control_plane_ips) > 0
+
   default_tracked_labels = [
     # Panfactum labels
     "panfactum.com/environment",
@@ -530,12 +532,12 @@ resource "helm_release" "prometheus_stack" {
       defaultRules = {
         create = true
         rules = {
-          etcd                   = var.monitoring_etcd_enabled
-          kubeSchedulerAlerting  = false // Not exposed in EKS
-          kubeSchedulerRecording = false // Not exposed in EKS
-          kubernetesSystem       = false // Not exposed in EKS
-          kubeControllerManager  = false // Not exposed in EKS
-          kubeProxy              = false // We do not use kube-proxy
+          etcd                   = var.monitoring_etcd_enabled || local.talos_control_plane_monitoring
+          kubeSchedulerAlerting  = local.talos_control_plane_monitoring // Not exposed in EKS; Talos exposes it
+          kubeSchedulerRecording = local.talos_control_plane_monitoring // Not exposed in EKS; Talos exposes it
+          kubernetesSystem       = false                                // Not exposed in EKS
+          kubeControllerManager  = local.talos_control_plane_monitoring // Not exposed in EKS; Talos exposes it
+          kubeProxy              = false                                // We do not use kube-proxy
         }
       }
 
@@ -808,8 +810,21 @@ resource "helm_release" "prometheus_stack" {
       //////////////////////////////////////////////////////////
       // etcd
       //////////////////////////////////////////////////////////
+      // NOTE: etcd metrics are huge (see monitoring_etcd_enabled), so the keep list retains only the
+      // series read by the etcd mixin alerts and the control-plane dashboard. Talos runs etcd on the
+      // host, not as a pod, so endpoints are required; the chart scrapes them over http on port 2381.
       kubeEtcd = {
-        enabled = var.monitoring_etcd_enabled
+        enabled   = var.monitoring_etcd_enabled || local.talos_control_plane_monitoring
+        endpoints = var.talos_control_plane_ips
+        serviceMonitor = {
+          metricRelabelings = [
+            {
+              action       = "keep"
+              regex        = "etcd_(server|disk|mvcc_db|network)_.*|grpc_server_(started_total|handled_total|handling_seconds_bucket)|process_(open|max)_fds"
+              sourceLabels = ["__name__"]
+            }
+          ]
+        }
       }
 
       //////////////////////////////////////////////////////////
@@ -848,7 +863,7 @@ resource "helm_release" "prometheus_stack" {
       // Kubernetes Scheduler
       //////////////////////////////////////////////////////////
       kubeScheduler = {
-        enabled = false // not exposed in EKS
+        enabled = local.talos_control_plane_monitoring // not exposed in EKS; Talos exposes it
       }
 
       //////////////////////////////////////////////////////////
@@ -862,7 +877,7 @@ resource "helm_release" "prometheus_stack" {
       // Kubernetes Controller Manager
       //////////////////////////////////////////////////////////
       kubeControllerManager = {
-        enabled = false // not exposed in EKS
+        enabled = local.talos_control_plane_monitoring // not exposed in EKS; Talos exposes it
       }
 
       //////////////////////////////////////////////////////////
