@@ -145,7 +145,7 @@ module "buildkit" {
 
   # Limit pod evictions
   unhealthy_pod_eviction_policy = "IfHealthyBudget"
-  max_unavailable               = 0
+  voluntary_disruptions_enabled = false
 
   # We don't use the VPA for the builder b/c the workloads are extremely uneven
   # and we never want to disrupt the builder pods
@@ -172,8 +172,8 @@ module "buildkit" {
         "--addr", "tcp://0.0.0.0:${local.port}",
         "--addr", "unix:///run/user/1000/buildkit/buildkitd.sock",
         "--oci-worker-no-process-sandbox",
-        # GC is enabled by default so we need to increase the limits in order to keep a meaningful cache
-        "--oci-worker-gc-keepstorage", tostring(var.max_storage_gb * 1000)
+        # NOTE: GC must start before the PVC fills; the autoresizer only grows the PVC after usage crosses its threshold.
+        "--oci-worker-gc-keepstorage", tostring(floor(var.initial_storage_gb * 1000 * 0.8))
       ]
       uid = 1000
       linux_capabilities = [
