@@ -177,7 +177,7 @@ resource "kubectl_manifest" "vpa" {
           }
           maxAllowed = { for k, v in {
             memory = config.maximum_memory != null ? "${config.maximum_memory}Mi" : null
-            cpu    = config.maximum_cpu != null ? "${config.maximum_cpu}Mi" : null
+            cpu    = config.maximum_cpu != null ? "${config.maximum_cpu}m" : null
           } : k => v if v != null }
         }]
       }
