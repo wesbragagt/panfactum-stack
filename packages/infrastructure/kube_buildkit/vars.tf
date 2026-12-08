@@ -49,7 +49,7 @@ variable "pull_through_cache_enabled" {
 variable "scale_down_delay_seconds" {
   description = "How long since the last build was initiated that BuildKit will be automatically scaled to zero"
   type        = number
-  default     = 60 * 30
+  default     = 60 * 120
 }
 
 variable "panfactum_scheduler_enabled" {
