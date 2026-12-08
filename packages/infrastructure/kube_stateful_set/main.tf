@@ -226,10 +226,6 @@ resource "kubectl_manifest" "vpa" {
       }
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       resourcePolicy = {
         containerPolicies = [for config in var.containers : {
