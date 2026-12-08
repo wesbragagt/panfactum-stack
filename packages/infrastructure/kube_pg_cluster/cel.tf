@@ -8,7 +8,7 @@ locals {
       evaluation    = { admission = { enabled = true }, mutateExisting = { enabled = true } }
       matchConstraints = {
         namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = var.pg_cluster_namespace } }
-        resourceRules     = [{ apiGroups = ["postgresql.cnpg.io"], apiVersions = ["v1"], operations = ["CREATE", "UPDATE"], resources = ["clusters", "clusters/status"], resourceNames = [local.cluster_name] }]
+        resourceRules     = [{ apiGroups = ["postgresql.cnpg.io"], apiVersions = ["v1"], operations = ["CREATE", "UPDATE"], resources = ["clusters"], resourceNames = [local.cluster_name] }]
       }
       mutations = [{ patchType = "ApplyConfiguration", applyConfiguration = {
         expression = <<-CEL
