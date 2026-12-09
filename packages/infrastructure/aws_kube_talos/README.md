@@ -320,6 +320,11 @@ talosctl -n "$controller" get manifests -o json \
   | kubectl --context "$cluster" apply --server-side --field-manager talos -f -
 ```
 
+The CronJob and its `jobTemplate` carry `reloader.stakater.com/auto: "false"`.
+Stakater Reloader with `--auto-reload-all` otherwise recreates Jobs each time the
+Talos ServiceAccount Secret rotates, which keeps failed Jobs alive and races the
+Job controller. The same annotations apply to the etcd backup CronJob.
+
 To test the decision without defragmenting, create a Job from the CronJob JSON
 with `DRY_RUN=true`. Build it with jq, not `kubectl create job --from`: older
 kubectl clients drop the image volume and the API server turns it into an emptyDir.

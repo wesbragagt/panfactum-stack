@@ -13,11 +13,16 @@ locals {
     },
     {
       apiVersion = "batch/v1", kind = "CronJob"
-      metadata   = { name = "etcd-defrag", namespace = local.etcd_defrag_namespace }
+      # NOTE: Reloader runs with --auto-reload-all and recreates Jobs when the Talos ServiceAccount Secret rotates, which races the Job controller. The jobTemplate copy covers the Jobs this CronJob creates.
+      metadata = {
+        name        = "etcd-defrag", namespace = local.etcd_defrag_namespace
+        annotations = { "reloader.stakater.com/auto" = "false" }
+      }
       spec = {
         schedule                = defrag.schedule, timeZone = defrag.time_zone, concurrencyPolicy = "Forbid"
         startingDeadlineSeconds = 600, successfulJobsHistoryLimit = 1, failedJobsHistoryLimit = 3
         jobTemplate = {
+          metadata = { annotations = { "reloader.stakater.com/auto" = "false" } }
           spec = {
             backoffLimit = 0, activeDeadlineSeconds = 900, ttlSecondsAfterFinished = 86400
             template = {
