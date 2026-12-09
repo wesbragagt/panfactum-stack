@@ -554,6 +554,10 @@ resource "helm_release" "prometheus_stack" {
           kubeControllerManager  = local.talos_control_plane_monitoring // Not exposed in EKS; Talos exposes it
           kubeProxy              = false                                // We do not use kube-proxy
         }
+        # NOTE: With one etcd member, etcdMembersDown and etcdInsufficientMembers both reduce to up{job="kube-etcd"} == 0; only the critical one is kept.
+        disabled = {
+          etcdMembersDown = length(var.talos_control_plane_ips) == 1
+        }
       }
 
       //////////////////////////////////////////////////////////
@@ -1031,6 +1035,34 @@ resource "helm_release" "prometheus_stack" {
           labels = module.util_alertmanager.labels
         }
         config = {
+          # NOTE: Helm replaces lists, so the first four rules copy the kube-prometheus-stack 82.10.5 defaults.
+          inhibit_rules = concat(
+            [
+              {
+                source_matchers = ["severity = critical"]
+                target_matchers = ["severity =~ warning|info"]
+                equal           = ["namespace", "alertname"]
+              },
+              {
+                source_matchers = ["severity = warning"]
+                target_matchers = ["severity = info"]
+                equal           = ["namespace", "alertname"]
+              },
+              {
+                source_matchers = ["alertname = InfoInhibitor"]
+                target_matchers = ["severity = info"]
+                equal           = ["namespace"]
+              },
+              {
+                target_matchers = ["alertname = InfoInhibitor"]
+              },
+            ],
+            local.talos_control_plane_monitoring ? [{
+              source_matchers = ["alertname = etcdInsufficientMembers"]
+              target_matchers = ["alertname = TargetDown", "job = kube-etcd"]
+              equal           = ["job", "namespace"]
+            }] : []
+          )
           route = {
             routes = concat(
               [{ receiver = "null", matchers = ["alertname = \"Watchdog\""] }],
