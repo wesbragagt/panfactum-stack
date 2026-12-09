@@ -31,10 +31,9 @@ data "external" "etcd_members" {
       var.talos_access_transport == "bootstrap_public" ? data.aws_lb.bootstrap_public_shrink[0].dns_name :
       var.talos_api_endpoint == null ? aws_eip.api[0].public_ip : local.configured_talos_api_endpoint
     )
-    node = data.aws_instances.existing_control_plane.private_ips[0]
-    ca   = local.client_configuration.ca_certificate
-    crt  = local.client_configuration.client_certificate
-    key  = local.client_configuration.client_key
+    node   = data.aws_instances.existing_control_plane.private_ips[0]
+    ca     = local.machine_secrets.certs.os.cert
+    ca_key = local.machine_secrets.certs.os.key
   }
 
   lifecycle {

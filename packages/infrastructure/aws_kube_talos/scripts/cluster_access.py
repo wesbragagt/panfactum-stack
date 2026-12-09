@@ -18,7 +18,14 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
+import urllib.error
+import urllib.request
 from urllib.parse import urlsplit
+
+
+TALOS_ROLE_TTLS = {"os:reader": "24h", "os:operator": "24h", "os:admin": "1h"}
+CERT_RENEWAL_WINDOW = 30 * 24 * 3600
 
 
 class AccessError(Exception):
@@ -154,18 +161,152 @@ def read_source_kubeconfig(args, directory):
 
 def talosconfig(args, directory, private_ip, endpoints):
     path = directory / "talosconfig"
+    bootstrap = directory / "bootstrap-talosconfig"
     source = args.source_talosconfig
-    private_write(path, source.read_bytes() if source else terragrunt_output(args, directory, "talosconfig"))
-    # talosctl rewrites its own YAML; the CA is a single base64 scalar in the context.
+    try:
+        private_write(bootstrap, source.read_bytes() if source else terragrunt_output(args, directory, "talosconfig"))
+        warn_expiring_source(bootstrap, directory)
+        # talosctl rewrites its own YAML; the CA is a single base64 scalar in the context.
+        command(["talosctl", "--talosconfig", str(bootstrap), "config", "endpoint", *endpoints])
+        command(["talosctl", "--talosconfig", str(bootstrap), "config", "node", private_ip])
+        try:
+            command(["talosctl", "--talosconfig", str(bootstrap), "-n", private_ip, "config", "new", str(path),
+                     "--roles", args.role, "--crt-ttl", TALOS_ROLE_TTLS[args.role]])
+        except AccessError as exc:
+            raise AccessError(f"unable to mint a {args.role} talosconfig from node {private_ip}: {exc}") from exc
+    finally:
+        bootstrap.unlink(missing_ok=True)
+    return finish_talosconfig(path, private_ip, endpoints)
+
+
+def warn_expiring_source(source, directory):
+    match = re.search(r"^\s+crt:\s*(\S+)\s*$", source.read_text(), re.MULTILINE)
+    if match is None:
+        return
+    path = directory / "source-client-certificate.pem"
+    try:
+        private_write(path, base64.b64decode(match.group(1), validate=True))
+        output = command(["openssl", "x509", "-noout", "-enddate", "-in", str(path)]).decode().strip()
+        expiry = ssl.cert_time_to_seconds(output.removeprefix("notAfter="))
+    except (AccessError, ValueError):
+        return
+    finally:
+        path.unlink(missing_ok=True)
+    if expiry - time.time() < CERT_RENEWAL_WINDOW:
+        print("warning: the source talosconfig client certificate expires within 30 days; "
+              "plan and apply aws_kube_talos to renew it", file=sys.stderr)
+
+
+def talosconfig_unexpired(config, directory):
+    match = re.search(r"^\s+crt:\s*(\S+)\s*$", config.read_text(), re.MULTILINE) if config.is_file() else None
+    if match is None:
+        return False
+    path = directory / "cached-client-certificate.pem"
+    try:
+        private_write(path, base64.b64decode(match.group(1), validate=True))
+        command(["openssl", "x509", "-noout", "-checkend", "60", "-in", str(path)])
+    except (AccessError, ValueError):
+        return False
+    finally:
+        path.unlink(missing_ok=True)
+    return True
+
+
+def finish_talosconfig(path, private_ip, endpoints):
     command(["talosctl", "--talosconfig", str(path), "config", "endpoint", *endpoints])
     command(["talosctl", "--talosconfig", str(path), "config", "node", private_ip])
     match = re.search(r"^\s+ca:\s*(\S+)\s*$", path.read_text(), re.MULTILINE)
     if match is None:
-        raise AccessError("Terragrunt talosconfig has no embedded CA")
+        raise AccessError("talosconfig has no embedded CA")
     ssl.create_default_context(
         cadata=base64.b64decode(match.group(1), validate=True).decode("ascii"))
     path.chmod(0o600)
     return path
+
+
+def rbac_talosconfig(args, directory, private_ip, endpoints):
+    path = directory / "talosconfig"
+    hint = (f"unable to read the RBAC os:reader talosconfig through kubectl context {args.cluster}; "
+            "use --talos-source mint to mint it locally (also required without an IAM context)")
+    try:
+        encoded = command(["kubectl", "--context", args.cluster, "-n", "talos-operator-access",
+                           "get", "secret", "operator-reader", "-o", "jsonpath={.data.config}"])
+        content = base64.b64decode(encoded.strip(), validate=True)
+        if not content:
+            raise ValueError
+        private_write(path, content)
+        # NOTE: The Secret embeds the in-cluster endpoint talos.default, which a workstation cannot resolve.
+        return finish_talosconfig(path, private_ip, endpoints)
+    except (AccessError, ValueError) as exc:
+        raise AccessError(hint) from exc
+
+
+def pki_post(url, body, token=None):
+    # NOTE: Cloudflare in front of the engine answers 403 error 1010 to the default Python-urllib User-Agent.
+    headers = {"Content-Type": "application/json", "User-Agent": "talos-cluster-access/1"}
+    if token:
+        headers["X-Vault-Token"] = token
+    request = urllib.request.Request(url, json.dumps(body).encode(), headers, method="POST")
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def pki_metadata(args):
+    meta = json.loads(args.talos_pki) if args.talos_pki else {}
+    fields = ("address", "auth_path", "sign_mount", "ca_certificate", "iam_login", "iam_profile")
+    missing = [field for field in fields if not meta.get(field)]
+    if missing:
+        raise AccessError(f"{args.cluster} has no PKI metadata ({', '.join(missing)}): add talos_pki to cluster_info.talos "
+                          "and iam_profile to the user config, or use --talos-source mint")
+    url = urlsplit(meta["address"])
+    if url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost")):
+        raise AccessError("PKI address must be an HTTPS URL")
+    return meta
+
+
+def pki_talosconfig(args, directory, private_ip, endpoints):
+    import iam_login
+    meta = pki_metadata(args)
+    # NOTE: the PKI maps each IAM principal to exactly one role and answers HTTP 400 to any other, so auto probes all three.
+    auto = args.role == "auto"
+    roles = ("os:admin", "os:operator", "os:reader") if auto else (args.role,)
+    what = f"a certificate for profile {meta['iam_profile']}" if auto else f"a {args.role} certificate"
+    hint = f"unable to issue {what} from the PKI; use --talos-source mint for break-glass"
+    base = meta["address"].rstrip("/")
+    try:
+        iam_config = directory / "iam-login.json"
+        iam_config.write_text(json.dumps(meta["iam_login"]))
+        token = iam_login.credential(iam_login.load_config(iam_config), SimpleNamespace(
+            profile=meta["iam_profile"], aws_cli="aws"))["status"]["token"]
+        for role in roles:
+            auth_role = role.replace(":", "-")
+            try:
+                client = pki_post(f"{base}/v1/auth/{meta['auth_path']}/login", {"role": auth_role, "jwt": token})["auth"]["client_token"]
+                break
+            except urllib.error.HTTPError as exc:
+                if not auto or exc.code != 400:
+                    raise
+        else:
+            raise AccessError("every role was refused")
+        key = directory / "client.key"
+        command(["talosctl", "gen", "key", "--name", str(directory / "client")])
+        csr = directory / "client.csr"
+        # NOTE: talosctl labels its PKCS#8 key "ED25519 PRIVATE KEY", which openssl rejects.
+        pkcs8 = directory / "client.pkcs8.pem"
+        private_write(pkcs8, key.read_bytes().replace(b"ED25519 PRIVATE KEY", b"PRIVATE KEY"))
+        command(["openssl", "req", "-new", "-key", str(pkcs8), "-subj", "/CN=talos-client", "-out", str(csr)])
+        data = pki_post(f"{base}/v1/{meta['sign_mount']}/sign/{auth_role}", {"csr": csr.read_text()}, client)["data"]
+        chain = [data["certificate"], *(data.get("ca_chain") or [])]
+        crt = "\n".join(item.strip() for item in chain) + "\n"
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AccessError) as exc:
+        detail = (f"HTTP {exc.code}" if isinstance(exc, urllib.error.HTTPError)
+                  else str(exc) if isinstance(exc, AccessError) else type(exc).__name__)
+        raise AccessError(f"{hint} ({detail})") from None
+    encode = lambda value: base64.b64encode(value if isinstance(value, bytes) else value.encode()).decode()
+    path = directory / "talosconfig"
+    private_write(path, ("context: {0}\ncontexts:\n    {0}:\n        ca: {1}\n        crt: {2}\n        key: {3}\n".format(
+        args.cluster, meta["ca_certificate"], encode(crt), encode(key.read_bytes()))).encode())
+    return finish_talosconfig(path, private_ip, endpoints)
 
 
 def read_state(path):
@@ -259,9 +400,13 @@ def direct_talosconfig(args):
             endpoints = [client_endpoint(args.talos_hostname, 50000)[0]]
         else:
             endpoints = [node] if args.node in args.talos_endpoint else args.talos_endpoint
-    path = directory / f"talosconfig-{vpn_cache_key(args, node, endpoints, str(args.source_talosconfig))}"
+    path = directory / f"talosconfig-{vpn_cache_key(args, node, endpoints, str(args.source_talosconfig), args.role, args.talos_source, args.talos_pki)}"
+    if args.talos_source == "pki" and talosconfig_unexpired(path, directory):
+        print(path)
+        return
+    fetch = {"rbac": rbac_talosconfig, "pki": pki_talosconfig}.get(args.talos_source, talosconfig)
     with tempfile.TemporaryDirectory(dir=directory) as temporary:
-        config = talosconfig(args, Path(temporary), node, endpoints)
+        config = fetch(args, Path(temporary), node, endpoints)
         config.replace(path)
     print(path)
 
@@ -295,6 +440,14 @@ def main():
     parser.add_argument("--transport", choices=("vpn", "bootstrap_public"), default="vpn",
                         help="direct VPN or public bootstrap access (default: vpn)")
     parser.add_argument("--talos-config", action="store_true", help="print the path of a protected talosconfig")
+    parser.add_argument("--role", choices=tuple(TALOS_ROLE_TTLS),
+                        help="Talos role of the certificate for --talos-config (default: whichever role the PKI maps the IAM principal to, else os:operator)")
+    parser.add_argument("--talos-source", choices=("rbac", "mint", "pki"),
+                        help="where --talos-config gets the certificate: pki, a certificate signed by the Vault-compatible PKI "
+                             "for the IAM principal (default when the cluster has talos_pki metadata), the RBAC-issued "
+                             "Secret through the kubectl context named by --cluster (default for os:reader otherwise), "
+                             "or a local mint (default for os:operator and os:admin otherwise; break-glass with PKI)")
+    parser.add_argument("--talos-pki", help=argparse.SUPPRESS)
     parser.add_argument("--talos-endpoint", action="append", help="private controller IP; repeatable with --talos-config")
     parser.add_argument("--talos-hostname", help="stable API hostname for VPN --talos-config")
     parser.add_argument("--bootstrap-public-host", help="public load balancer hostname for --talos-config")
@@ -326,10 +479,20 @@ def main():
                 parser.error(str(exc))
         if args.node is not None and not is_private_ip(args.node):
             parser.error("--node must be a private IP")
-    elif args.talos_endpoint or args.node or args.source_talosconfig:
-        parser.error("--talos-endpoint, --node and --source-talosconfig require --talos-config")
+    elif args.talos_endpoint or args.node or args.source_talosconfig or args.role or args.talos_source:
+        parser.error("--talos-endpoint, --node, --role, --talos-source and --source-talosconfig "
+                     "require --talos-config")
+    if args.talos_config and args.talos_source is None:
+        args.talos_source = "pki" if args.talos_pki else "rbac" if args.role == "os:reader" else "mint"
+    args.role = args.role or ("auto" if args.talos_source == "pki" else "os:operator")
+    if args.talos_source == "rbac" and args.role != "os:reader":
+        parser.error("--talos-source rbac issues only os:reader; use --talos-source mint for other roles")
+    if args.talos_source in ("rbac", "pki") and args.source_talosconfig:
+        parser.error("--source-talosconfig requires --talos-source mint")
     if args.talos_config:
-        binaries = ("talosctl",) + (("terragrunt",) if args.source_talosconfig is None else ())
+        binaries = ("talosctl",) + (("kubectl",) if args.talos_source == "rbac" else
+                                    ("openssl", "aws") if args.talos_source == "pki" else
+                                    ("terragrunt",) if args.source_talosconfig is None else ())
     else:
         binaries = ("kubectl", "openssl") + (("terragrunt",) if args.source_kubeconfig is None else ())
     for binary in binaries:

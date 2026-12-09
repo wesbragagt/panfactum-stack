@@ -194,7 +194,10 @@ locals {
                     }]
                   }
                 }
-                tolerations     = [{ key = "node-role.kubernetes.io/control-plane", operator = "Exists", effect = "NoSchedule" }]
+                tolerations = [
+                  { key = "node-role.kubernetes.io/control-plane", operator = "Exists", effect = "NoSchedule" },
+                  { key = "controller", operator = "Equal", value = "true", effect = "NoSchedule" },
+                ]
                 securityContext = { runAsNonRoot = true, runAsUser = 1000, runAsGroup = 1000, fsGroup = 1000, seccompProfile = { type = "RuntimeDefault" } }
                 containers = [{
                   name    = "backup", image = local.backup_image, workingDir = "/tmp"
@@ -238,11 +241,6 @@ locals {
           contents = yamlencode(manifest)
         }]
       }
-    }),
-    yamlencode({
-      apiVersion                  = "v1alpha1", kind = "KubeTalosAPIAccessConfig"
-      allowedRoles                = ["os:etcd:backup"]
-      allowedKubernetesNamespaces = [local.backup_namespace]
     })
   ]
 }

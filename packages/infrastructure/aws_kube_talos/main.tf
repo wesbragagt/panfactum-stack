@@ -14,6 +14,10 @@ terraform {
       source  = "hashicorp/external"
       version = "2.3.5"
     }
+    tls = {
+      source  = "hashicorp/tls"
+      version = "4.2.1"
+    }
     pf = {
       source  = "panfactum/pf"
       version = "0.0.7"
@@ -60,6 +64,13 @@ locals {
 
 data "pf_aws_tags" "tags" {
   module = "aws_kube_talos"
+
+  lifecycle {
+    postcondition {
+      condition     = alltrue([for value in values(self.tags) : !strcontains(value, "<null>")])
+      error_message = "Panfactum AWS tags contain <null>. For a fresh Terragrunt caller, run terragrunt init to write the lock file, then create a new plan with the generated providers."
+    }
+  }
 }
 
 data "aws_region" "current" {}
@@ -384,6 +395,12 @@ locals {
         ]
       }
     })] : [],
+    # NOTE: Talos binds controller-manager and scheduler to 127.0.0.1 and etcd metrics to localhost; etcd only reads listen-metrics-urls at start (Talos 1.14 editing-machine-configuration doc).
+    var.monitoring_enabled ? [
+      yamlencode({ cluster = { etcd = { extraArgs = { "listen-metrics-urls" = "http://0.0.0.0:2381" } } } }),
+      yamlencode({ apiVersion = "v1alpha1", kind = "KubeControllerManagerConfig", extraArgs = { "bind-address" = "0.0.0.0" } }),
+      yamlencode({ apiVersion = "v1alpha1", kind = "KubeSchedulerConfig", extraArgs = { "bind-address" = "0.0.0.0" } }),
+    ] : [],
     var.control_plane_config_patches,
   )
   control_plane_node_config = {
@@ -442,7 +459,12 @@ data "talos_machine_configuration" "control_plane_runtime" {
   kubernetes_version = var.kube_version
   docs               = false
   examples           = false
-  config_patches     = concat(local.control_plane_patches, local.backup_config_patches)
+  config_patches = concat(
+    local.control_plane_patches, local.backup_config_patches, local.etcd_defrag_config_patches, local.talos_api_access_config_patches,
+    # NOTE: Runtime config only; user data is near the 16 KB EC2 limit. Talos applies acceptedCAs live without a reboot.
+    # NOTE: Talos joins acceptedCAs and the os CA with no separator, so a PEM without a final newline breaks apid and trustd.
+    length(var.accepted_client_cas) == 0 ? [] : [yamlencode({ machine = { acceptedCAs = [for pem in var.accepted_client_cas : { crt = base64encode("${trimspace(pem)}\n") }] } })],
+  )
 }
 
 # Workers reach the bootstrap controller IP only without a private API name. The indirection

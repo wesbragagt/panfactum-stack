@@ -41,15 +41,7 @@ In the commands below, `<module>` is the path to this module folder in your repo
 
 ## Select bootstrap connectivity
 
-Use [public bootstrap](../../../../../docs/talos-new-cluster-bootstrap.md#public-bootstrap-before-vpn)
-when the operator cannot yet reach the private VPC. Set
-`talos_access_transport = "bootstrap_public"` to create a temporary NLB that
-allows Talos and Kubernetes traffic from the bootstrap runner's public IPv4.
-The module keeps the load balancer and CIDR during the switch to VPN so
-OpenTofu can refresh Talos through the previous endpoint. Once a plan succeeds
-over VPN, retire the public endpoint with `bootstrap_public = { enabled = false }`.
-Use `bootstrap_public.operator_cidr` to supply a different source CIDR before
-bootstrapping.
+A new cluster on a shared VPC bootstraps over public endpoints, cuts over to private access after the VPN is registered, and then retires the public load balancer. The connectivity option below also supports callers with an existing direct route.
 
 For direct access from a routed runner, set `talos_access_transport = "vpn"`
 and provide fixed controller private IPs. The module uses the first
@@ -185,7 +177,7 @@ Bootstrap mode. Set `bootstrap_mode_enabled = true` (default `false`) to let a n
 
 1. The flag removes both controller taints even with `control_plane_workloads_enabled = false`. Controllers keep the label `panfactum.com/class=controller`.
 2. Without a CNI, nodes carry `node.kubernetes.io/not-ready`. They carry `node.cloudprovider.kubernetes.io/uninitialized` until the AWS cloud controller manager initializes them.
-3. To end bootstrap mode, first check that a Karpenter `panfactum.com/class=worker` node can launch. Pods that select that class stay Pending otherwise. On homelab, the 2026-11-20 attempt left pods Pending because that pool hit the on-demand vCPU quota.
+3. To end bootstrap mode, first check that a Karpenter `panfactum.com/class=worker` node can launch. Pods that select that class stay Pending otherwise. A pool that hits the on-demand vCPU quota leaves those pods Pending.
 4. Once Karpenter launches workers, set `bootstrap_mode_enabled = false`, plan and apply. With `control_plane_workloads_enabled = true`, the `controller=true:NoSchedule` taint returns. With workloads disabled, the default control-plane taint returns.
 5. On Talos v1.14.6, the bootstrap mode changes on talos-3 left the boot ID unchanged. See `evidence/talos-bootstrap-mode/roundtrip-summary.md`.
 
@@ -206,7 +198,7 @@ The outputs are `cluster_name`, `cluster_url`, `cluster_ca_data` and `cluster_re
 
 ### 4. Connect to the cluster
 
-Run `pf-update-kube-talos` from the Panfactum dev shell to write the Talos contexts into `.kube/config`. The module ships the command at `scripts/pf-update-kube-talos`. It never calls `pf-update-kube`.
+Run `pf-update-kube-talos` from the Panfactum dev shell. It is the one command for both cluster types. EKS clusters go through Panfactum's `pf-update-kube` when `.kube/config.yaml` exists, and the Talos contexts are written into `.kube/config`. The module ships the command at `scripts/pf-update-kube-talos`.
 
 Talos clusters use three files in `.kube`:
 
@@ -214,7 +206,7 @@ Talos clusters use three files in `.kube`:
 - `config.talos.user.yaml` (gitignored) lists `- name:` and `aws_profile:`, the same schema as `config.user.yaml`. Omitting `transport` selects VPN.
 - `cluster_info.talos` (committed) holds the region, API URL, CA and endpoints. `--build` writes it from the module outputs.
 
-The files stay separate from Panfactum's because every `pf-update` runs `pf-update-kube`. That run rewrites the `users` entry of each cluster in `config.user.yaml` to `pf-get-kube-token`, which Talos rejects.
+The Talos files stay separate because `pf-update-kube` would give Talos users EKS tokens. That run rewrites the `users` entry of each cluster in `config.user.yaml` to `pf-get-kube-token`, which Talos rejects.
 
 Nothing updates these files during an apply. Run the commands in this step after the first apply, after an apply that changes the module outputs, and after a destroy.
 
@@ -254,18 +246,18 @@ Nothing updates these files during an apply. Run the commands in this step after
 
    The Kubernetes credential helper uses the transport selected in `config.talos.user.yaml`.
 
-   The homelab dev shell's `talosctl` follows the Kubernetes context. To use the standard Talos CLI with the context selected by `kubectx`, generate a protected client config and pass it to the CLI:
+   A dev shell's `talosctl` may follow the Kubernetes context. To use the standard Talos CLI with the context selected by `kubectx`, generate a protected client config and pass it to the CLI:
 
    ```sh
    talos_config="$(pf-update-kube-talos --talosconfig)"
    talosctl --talosconfig "$talos_config" service etcd
    ```
 
-   Pass a context name after `--talosconfig` to select a different cluster. This operation needs access to the module's sensitive Talos output.
+   Pass a context name after `--talosconfig` to select a different cluster. The file holds a certificate minted with `talosctl config new`: `os:operator` for 24h by default. Add `--role os:reader` (24h) or `--role os:admin` (1h) before the context name. The `talosctl` wrapper reads the role from `PF_TALOS_ROLE`. A cluster whose `cluster_info.talos` entry has `talos_pki` gets a PKI-signed certificate for your IAM principal by default (see `IAM-LOGIN.md`); pass `--talos-source mint` for the Terraform-minted certificate. This operation needs access to the module's sensitive Talos output. For break-glass access, run `terragrunt output -raw talosconfig` from the caller directory.
 
 #### Refresh after an apply that changes outputs
 
-After an apply changes an output that the files record, such as the API URL, the controller IPs or `iam_login`, refresh that caller's entry in `.kube/cluster_info.talos` and its generated contexts, including `<cluster>-iam`. The command reads only that caller's outputs and leaves other clusters unchanged. Then commit `.kube/cluster_info.talos`.
+After an apply changes an output that the files record, such as the API URL, the controller IPs or `iam_login`, refresh that caller's entry in `.kube/cluster_info.talos` and its generated contexts, including `<cluster>-breakglass`. The command reads only that caller's outputs and leaves other clusters unchanged. Then commit `.kube/cluster_info.talos`.
 
 ```sh
 pf-update-kube-talos --build --module <caller>
@@ -296,19 +288,66 @@ The shared `panfactum.hcl` reads the provider server and context from the genera
 
 ### Check etcd backups
 
-After Cilium is running:
+The backup Pod prefers nodes without the Kubernetes control-plane label when they
+are eligible. It can run on a controller with either
+`controller=true:NoSchedule` or `node-role.kubernetes.io/control-plane:NoSchedule`.
+The CronJob adds no tolerations for worker pool taints. The Pod needs a Ready
+node with enough resources and network access to the Talos API Service and S3.
+
+Talos creates the CronJob through an inline manifest on first bootstrap. For an
+existing cluster, review and apply the updated `etcd_backup_cronjob_manifest`
+output to the intended Kubernetes context after applying the Talos module.
+Talos inline manifests only create missing resources during normal
+reconciliation.
+
+### Conditional etcd defrag
+
+Set `etcd_defrag` to run a daily CronJob in the `etcd-defrag` namespace. For each
+controller it reads `talosctl etcd status` and defragments only when the database
+is over 50% of the 2 GiB quota and less than 50% of it is live data. Otherwise it
+logs the numbers and exits. A defrag blocks reads and writes on that member, so
+with one controller the Kubernetes API pauses while it runs. Every
+`control_plane` entry needs a fixed `private_ip`, because talosctl must name each
+node. The job's Talos token has `os:operator`, the narrowest role that allows
+`EtcdDefragment`; that role also allows reboot and shutdown.
+
+Inline manifests are create-only, so after changing the CronJob on an existing
+cluster, server-side apply the rendered object from Talos:
 
 ```sh
-kubectl -n etcd-backup create job --from=cronjob/etcd-backup test-1
+talosctl -n "$controller" get manifests -o json \
+  | jq -c '.spec[]? | select(.kind=="CronJob" and .metadata.name=="etcd-defrag")' \
+  | kubectl --context "$cluster" apply --server-side --field-manager talos -f -
 ```
 
-Confirm that a new `<cluster>-<timestamp>.snap` object appears under `etcd/<cluster>/` in the bucket from the `etcd_backup_bucket` output.
+To test the decision without defragmenting, create a Job from the CronJob JSON
+with `DRY_RUN=true`. Build it with jq, not `kubectl create job --from`: older
+kubectl clients drop the image volume and the API server turns it into an emptyDir.
+
+After Cilium is running and bootstrap mode is off, inspect the schedule:
+
+```sh
+kubectl --context "$cluster" -n etcd-backup get cronjob etcd-backup
+kubectl --context "$cluster" -n etcd-backup get jobs,pods -o wide
+```
+
+An empty `LAST SCHEDULE` before the first UTC schedule means no Job has fired.
+If a scheduled Job exists but the Pod has no assigned node, describe the Pod
+and inspect its scheduling events. With zero workers, verify the scheduled Pod
+runs on the controller and the Job reaches `Complete`. The default schedule is
+hourly. To test immediately after Cilium comes up, create a manual Job from
+`cronjob/etcd-backup`.
+
+For either check, confirm that a new, nonempty `<cluster>-<timestamp>.snap`
+object appears under `etcd/<cluster>/` in the bucket from the
+`etcd_backup_bucket` output. Match the object timestamp to the Job.
 
 ### Differences from the EKS guide
 
-- `pf-update-kube-talos` never calls `pf-update-kube`. It adds contexts from `.kube/cluster_info.talos` and `.kube/config.talos.user.yaml`.
+- `pf-update-kube-talos` runs `pf-update-kube` for EKS clusters only when `.kube/config.yaml` exists. The Talos contexts come from `.kube/cluster_info.talos` and `.kube/config.talos.user.yaml`.
 - The API is private. The VPN reaches it, and the kubeconfig's exec credential plugin (`cluster_access.py --exec-credential`) returns the admin client certificate.
 - Credentials are client certificates, not tokens.
+- Terraform signs its own `os:admin` client certificate from the os CA (valid 1 year) and re-issues it on any plan or apply within the last 30 days. The bundle's `clientconfig` block is ignored. Renewal updates `talos_machine`, `talos_cluster` and `talos_cluster_kubeconfig` in place.
 
 ## Controller runbook
 
@@ -370,7 +409,7 @@ Use this when etcd has lost quorum. See also "Recovery" below.
 
 - `kubectl`, `kubectx` and `k9s` use the contexts in `.kube/config`. Routed contexts use the private endpoint.
 - Run the registration command again when saved cluster access details change.
-- Use `talosctl --context <cluster-context> --nodes <controller-ip>` in the repository shell. Outside the wrapper, get a protected path with `cluster_access.py --talos-config` and pass it to Talos.
+- Use `talosctl --context <cluster-context> --nodes <controller-ip>` in the repository shell. Outside the wrapper, get a protected path with `cluster_access.py --talos-config [--role os:reader|os:operator|os:admin]` and pass it to Talos.
 - A new operator clones the repository, adds their profile to `.kube/config.talos.user.yaml` as in step 4, then runs `pf-update-kube-talos`.
 - Run `pf-update-kube-talos` again whenever `.kube/cluster_info.talos` or `.kube/config.talos.user.yaml` changes, or something rewrites `.kube/config`, such as `pf devshell sync`. A plain run makes no AWS calls and only replaces the Talos entries.
 - Every AWS profile that can read the Terraform state gets cluster-admin, because the credential is the admin client certificate. Restrict both with IAM.
@@ -408,9 +447,34 @@ flowchart TD
 
 Talos waits for each static pod to become Ready before moving to the next controller. Each kubelet must report the target version and Ready before Talos moves to the next node. The module disables the kube-proxy DaemonSet, so its image patch does not roll a workload here. [Talos upgrade implementation](https://github.com/siderolabs/talos/blob/v1.14.0/pkg/cluster/kubernetes/talos_managed.go#L130-L168), [kubelet rollout](https://github.com/siderolabs/talos/blob/v1.14.0/pkg/cluster/kubernetes/kubelet.go#L34-L49)
 
-The Talos OS workflow remains separate. Changing `talos_version` replaces `terraform_data.talos_upgrade`, which runs `scripts/version_upgrade.py talos` on one controller at a time and checks etcd and node readiness between controllers. Its installer comes from `installer_image` or the Image Factory schematic for that version. Set `version_upgrades_enabled = false` to skip the serial OS upgrade wrapper. The `talos_machine` resource uses the installer on creation and leaves subsequent OS version changes to the serial wrapper. After an OS upgrade, re-apply the worker pool with the matching `talos_ami_id`.
+The Talos OS workflow remains separate. Changing `talos_version` replaces `terraform_data.talos_upgrade`, which runs `scripts/version_upgrade.py talos` on one controller at a time and checks etcd and node readiness between controllers. Its installer comes from `installer_image` or the Image Factory schematic for that version. The schematic path also reconciles schematic changes at the same Talos version. Set `version_upgrades_enabled = false` to skip the serial OS upgrade wrapper. The `talos_machine` resource uses the installer on creation and leaves subsequent OS upgrades to the wrapper. After an OS upgrade, re-apply the worker pool with a worker AMI for the new version that includes the required extensions. Use `talos_ami_id` only when the controller AMI comes from `aws_talos_ami`.
 
-The module always configures the kubelet ECR credential provider. Boot user data carries the provider config, so kubelet pulls from ECR on first boot. Official AWS AMIs include the `ecr-credential-provider` binary since Talos v1.12.0 ([siderolabs/talos#11454](https://github.com/siderolabs/talos/issues/11454)); a new controller on `ami-09c6f2700793a4c46` (v1.14.6) started kubelet with the provider and no errors on first boot. By default the module builds an Image Factory schematic with the `ecr-credential-provider` and `util-linux-tools` extensions and installs it, so one apply gives ECR pulls. Set `image_factory_schematic_id` or `installer_image` to override it. A custom schematic must include `siderolabs/ecr-credential-provider`. [Sidero Labs Image Factory](https://docs.siderolabs.com/talos/v1.14/learn-more/image-factory), [talos_machine create order](https://github.com/siderolabs/terraform-provider-talos/blob/v0.12.0/pkg/talos/talos_machine_resource.go#L474-L488)
+The module always configures the kubelet ECR credential provider. Boot user data carries the provider config, so kubelet pulls from ECR on first boot. By default the module builds an Image Factory schematic with the `ecr-credential-provider` and `util-linux-tools` extensions and installs it on first boot. One apply gives ECR pulls on first boot, verified on the stock AMI `ami-09c6f2700793a4c46` with Talos v1.14.6. Set `image_factory_schematic_id` or `installer_image` to override it. A custom schematic must include `siderolabs/ecr-credential-provider`. Verify the result with `scripts/verify_talos.py` (see [Verify a bootstrap](#verify-a-bootstrap)). [Sidero Labs Image Factory](https://docs.siderolabs.com/talos/v1.14/learn-more/image-factory), [talos_machine create order](https://github.com/siderolabs/terraform-provider-talos/blob/v0.12.0/pkg/talos/talos_machine_resource.go#L474-L488)
+
+## Verify a bootstrap
+
+Run two read-mostly checks from the module directory after each controller apply. Each prints one `PASS` or `FAIL` line per check and exits 1 on any failure.
+
+`scripts/verify_factory_image.py` checks the image inputs before or after the first apply. It confirms that Image Factory serves the schematic with the listed extensions and an installer for the AMI architecture. It also confirms that EC2 reports the AMI as available with that architecture, and that an official AMI matches `talos_version`. It needs the `aws` CLI with `ec2:DescribeImages`.
+
+```sh
+installer=$(terragrunt output -json node_bootstrap | jq -r .installer_image)
+python3 scripts/verify_factory_image.py --installer-image "$installer" \
+  --ami-id "$(terragrunt output -raw talos_ami_id)" \
+  --extension siderolabs/ecr-credential-provider
+```
+
+`scripts/verify_talos.py` checks the running controllers. It confirms the Talos version, schematic, extensions, machine stage and etcd health on each node. With `--ecr-image`, it also checks the kubelet ECR credential provider. It then starts one host-network Pod per node in `kube-system` that pulls the image with `imagePullPolicy: Always`, and deletes the Pod. Use an image in a repository the controller instance profile can read, such as a pull-through cache prefix from `controller_identity.ecr_cache_prefixes`. Pin it by digest. The check runs before CNI and Karpenter exist.
+
+```sh
+terragrunt output -raw talosconfig > talosconfig && chmod 600 talosconfig
+python3 scripts/verify_talos.py --talosconfig talosconfig \
+  --nodes "$(terragrunt output -json control_plane_private_ips | jq -r 'join(",")')" \
+  --installer-image "$installer" \
+  --extension siderolabs/ecr-credential-provider \
+  --kube-context <context> \
+  --ecr-image <account>.dkr.ecr.<region>.amazonaws.com/<cache-prefix>/<image>@sha256:<digest>
+```
 
 ## Configuration notes
 
@@ -421,8 +485,8 @@ The module always configures the kubelet ECR credential provider. Boot user data
 - Controllers: `control_plane` is a list of `{ subnet, private_ip, instance_type }` with 1, 3 or 5 entries; more than 1 needs `private_api_dns_name`. `subnet` is required and must be unique. `private_ip` defaults to null, so AWS assigns one. `instance_type` defaults to `t4g.medium`. The default is one controller in `PRIVATE_A`. State is keyed by list position, so the list is append-only. Growing from 1 to 3 controllers appends two entries; see "Controller runbook". Reordering or removing an entry replaces nodes. The first entry bootstraps `talos_cluster` and serves the kubeconfig.
 - Controller class: controllers get the label `panfactum.com/class=controller` and the taint `controller=true:NoSchedule`, the same as `aws_eks`. Only pods that tolerate that taint run there: Panfactum cluster services such as Karpenter, Cilium, CoreDNS, cert-manager, Kyverno and Vault. Karpenter also selects `panfactum.com/class=controller`, so it needs at least one controller in this class. `control_plane_workloads_enabled` defaults to `true`. Setting it to `false` keeps the default Talos control-plane taint and drops the label.
 - Karpenter owns the worker role and instance profile. Follow the [worker IAM transfer](../../../../../docs/talos-new-cluster-bootstrap.md#transfer-existing-worker-iam) for an existing cluster.
-- Controller identity: `controller_identity.controller_instance_profile_enabled` defaults to `true` and creates and attaches a controller profile, which the kubelet ECR credential provider needs. Set it to `false` to skip the profile. An explicit `controller_instance_profile` takes precedence. Use `controller_identity` to set the IAM name prefix and the exact ECR repositories or cache prefixes.
-- Images: the module builds the default Image Factory schematic. Set `image_factory_schematic_id` or `installer_image` to override it, and pass `ami_id` for a custom Talos AMI.
+- Controller identity: `controller_identity.controller_instance_profile_enabled` defaults to `true` and creates and attaches a controller profile, which the kubelet ECR credential provider needs. An explicit `controller_instance_profile` takes precedence. Use `controller_identity` to set the IAM name prefix and the exact ECR repositories or cache prefixes.
+- Images: pass `ami_id` and the matching `image_factory_schematic_id` or `installer_image` for a custom Talos AMI.
 - OIDC: the module creates the `<cluster_name>-oidc-<account_id>` bucket and configures the API server issuer. Planning needs Python 3 and OpenSSL. Rotating the service-account signing key needs a separate procedure that keeps old keys until their tokens expire.
 - Public controllers: set `control_plane_public_ip_enabled = true`, choose PUBLIC subnets, and set `talos_api_allowed_cidrs` and `kube_api_allowed_cidrs`. Set `talos_api_endpoint = null` to reach Talos through the Elastic IP.
-- Secrets: older callers can keep passing `machine_secrets` and `client_configuration`. New callers pass `secrets_bundle`. Secrets still end up in Terraform state and EC2 user data, so restrict access to both.
+- Secrets: older callers can keep passing `machine_secrets`. New callers pass `secrets_bundle`. Secrets still end up in Terraform state and EC2 user data, so restrict access to both.

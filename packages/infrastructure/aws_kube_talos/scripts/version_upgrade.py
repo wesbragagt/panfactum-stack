@@ -42,8 +42,8 @@ def learners(output):
 
 
 class Talos:
-    def __init__(self, talosconfig, endpoint):
-        self.base = ["talosctl", "--talosconfig", talosconfig, "--endpoints", endpoint]
+    def __init__(self, talosconfig, endpoint=None):
+        self.base = ["talosctl", "--talosconfig", talosconfig, *(["--endpoints", endpoint] if endpoint else [])]
 
     def run(self, node, *args, check=True, timeout=120):
         try:

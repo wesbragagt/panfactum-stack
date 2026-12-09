@@ -22,9 +22,11 @@ Omitting transport selects VPN.
 The kubeconfig user runs python3 on cluster_access.py (next to this script) with
 --exec-credential to fetch the credential on demand, so config holds no keys.
 
-An iam_profile adds a <name>-iam context for VPN clusters that output iam_login. Its user runs
-iam_login.py credential with that AWS profile, so the context needs no Talos certificate. merge
-writes the metadata that script reads to $KUBE_DIR/<name>.iam.json.
+An iam_profile on a VPN cluster that outputs iam_login makes the <name> context sign in through
+iam_login.py credential with that AWS profile, so it needs no Talos certificate. The admin
+certificate moves to <name>-breakglass. merge writes the metadata that script reads to
+$KUBE_DIR/<name>.iam.json and removes stale <name>-iam contexts. Other clusters keep the
+certificate <name> context and get no <name>-breakglass context.
 """
 
 import argparse
@@ -38,6 +40,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+BREAKGLASS = "-breakglass"
 sys.path.insert(0, str(HERE))
 import cluster_access  # noqa: E402
 
@@ -189,6 +192,14 @@ def talos_endpoint_args(entry, transport, node=None):
     return arguments
 
 
+def pki_args(entry, operator):
+    if not entry.get("talos_pki"):
+        return []
+    meta = {**entry["talos_pki"], "ca_certificate": entry.get("talos_ca_certificate"),
+            "iam_login": entry.get("iam_login"), "iam_profile": operator.get("iam_profile")}
+    return ["--talos-pki", json.dumps(meta)]
+
+
 def module_outputs(module, env):
     try:
         return {key: value["value"] for key, value in json.loads(cluster_access.command(
@@ -214,6 +225,8 @@ def cmd_build(args):
             raise SetupError(f"{requested}: module is not registered in {modules}")
         paths = [requested]
     clusters = read_info(directory / INFO) if selected else {}
+    # NOTE: talos_pki is hand-maintained because vault_talos_pki depends on aws_kube_talos, so its outputs cannot feed this build.
+    pki = {key: entry["talos_pki"] for key, entry in read_info(directory / INFO).items() if entry.get("talos_pki")}
     with tempfile.TemporaryDirectory(prefix="pf-bootstrap-talos-") as scratch:
         download = str(Path(scratch) / "terragrunt-download")
         env = dict(os.environ, TERRAGRUNT_DOWNLOAD=download, TG_DOWNLOAD_DIR=download)
@@ -230,7 +243,8 @@ def cmd_build(args):
                          "module": str(module.relative_to(root))}
             except KeyError as exc:
                 raise SetupError(f"{relative}: module has no {exc.args[0]} output") from exc
-            for key in ("stable_api_hostname", "bootstrap_public_host", "bootstrap_public_node", "iam_login"):
+            for key in ("stable_api_hostname", "bootstrap_public_host", "bootstrap_public_node", "iam_login",
+                        "talos_ca_certificate"):
                 if outputs.get(key):
                     entry[key] = outputs[key]
             try:
@@ -239,6 +253,8 @@ def cmd_build(args):
                 raise SetupError(f"{relative}: {exc}") from exc
             if name in clusters and clusters[name].get("module") != entry["module"]:
                 raise SetupError(f"{relative}: {name} is registered to another caller")
+            if name in pki:
+                entry["talos_pki"] = pki[name]
             clusters[name] = entry
     if selected and args.merge:
         merge(directory, {key: {**DEFAULT_PORTS, **entry} for key, entry in clusters.items()}, selected=name)
@@ -253,6 +269,8 @@ def cmd_talosconfig(args):
     clusters = read_committed(directory / INFO)
     operators = read_user(directory / USER)
     name = context
+    if name not in clusters and name.endswith(BREAKGLASS):
+        name = name.removesuffix(BREAKGLASS)
     if name not in clusters or name not in operators:
         raise SetupError(f"{context or 'current Kubernetes context'} has no configured Talos access")
     entry = clusters[name]
@@ -264,34 +282,45 @@ def cmd_talosconfig(args):
                "--region", entry["region"], "--transport", transport]
     if profile := operator.get("aws_profile"):
         command += ["--profile", profile]
-    os.execv(sys.executable, [*command, *talos_endpoint_args(entry, transport)])
+    if args.role:
+        command += ["--role", args.role]
+    if args.talos_source:
+        command += ["--talos-source", args.talos_source]
+    os.execv(sys.executable, [*command, *talos_endpoint_args(entry, transport), *pki_args(entry, operator)])
 
 
-def merge_iam_context(config, directory, root, name, entry, operator, clusters):
-    """Add the <name>-iam context that signs in with the operator's IAM profile."""
-    context = name + "-iam"
+def iam_applies(name, entry, operator):
+    """Return whether <name> signs in with IAM login, printing why when an iam_profile is ignored."""
+    if not operator.get("iam_profile"):
+        return False
     if operator.get("transport", "vpn") != "vpn":
         print(f"pf-bootstrap-talos: {name} uses transport {operator['transport']}; "
-              f"{context} supports only vpn, so it was skipped", file=sys.stderr)
-        return
+              "IAM login supports only vpn, so it was skipped", file=sys.stderr)
+        return False
     if not entry.get("iam_login"):
         print(f"pf-bootstrap-talos: {name} has no iam_login metadata in {INFO}; "
-              f"run pf-update-kube-talos --build to add {context}", file=sys.stderr)
-        return
-    if context in clusters:
-        raise SetupError(f"cannot create {context}: it is already registered as a source cluster")
+              "run pf-update-kube-talos --build to enable IAM login", file=sys.stderr)
+        return False
+    return True
+
+
+def iam_user(directory, root, name, entry, operator):
     metadata = directory / f"{name}.iam.json"
     content = dump(entry["iam_login"])
     if not metadata.exists() or metadata.read_bytes() != content:
         atomic_write(metadata, content)
-    upsert(config["clusters"], {"name": context, "cluster": {
-        "server": entry["kube_api_server"], "certificate-authority-data": entry["ca_data"]}})
-    upsert(config["users"], {"name": context, "user": {"exec": {
+    return {"exec": {
         "apiVersion": "client.authentication.k8s.io/v1", "command": "python3",
         "args": [str(credential_helper(root, "iam_login.py")), "credential", "--config", str(metadata),
                  "--profile", operator["iam_profile"], "--aws-cli", "aws"],
-        "interactiveMode": "Never"}}})
-    upsert(config["contexts"], {"name": context, "context": {"cluster": context, "user": context}})
+        "interactiveMode": "Never"}}
+
+
+def drop_context(config, context, replacement=""):
+    for kind in ("clusters", "users", "contexts"):
+        config[kind] = [item for item in config[kind] if item["name"] != context]
+    if config.get("current-context") == context:
+        config["current-context"] = replacement
 
 
 def cmd_merge(_args):
@@ -326,9 +355,11 @@ def merge(directory, clusters, *, selected=None):
         exec_args += ["--region", entry["region"], "--kube-port", str(entry["kube_port"]),
                       "--talos-port", str(entry["talos_port"]),
                       "--module", str((root / entry["module"]).resolve())]
+        iam = iam_applies(name, entry, operator)
         if operator.get("transport", "vpn") == "vpn":
             cluster_access.validate_private_endpoints(entry.get("kube_api_server"), entry.get("talos_endpoints"))
-            contexts = [(name, entry["kube_api_server"], [*exec_args, "--transport", "vpn"])]
+            admin = name + BREAKGLASS if iam else name
+            contexts = [(admin, entry["kube_api_server"], [*exec_args, "--transport", "vpn"])]
         else:
             host = entry.get("bootstrap_public_host")
             cluster_access.validate_public_endpoint(host, entry.get("bootstrap_public_node"))
@@ -341,8 +372,17 @@ def merge(directory, clusters, *, selected=None):
                 "apiVersion": "client.authentication.k8s.io/v1", "command": "python3",
                 "args": arguments, "interactiveMode": "Never", "provideClusterInfo": True}}})
             upsert(config["contexts"], {"name": context, "context": {"cluster": context, "user": context}})
-        if operator.get("iam_profile"):
-            merge_iam_context(config, directory, root, name, entry, operator, clusters)
+        for context, replacement in ((name + "-iam", name), (name + BREAKGLASS, "")):
+            if context in clusters:
+                if iam:
+                    raise SetupError(f"cannot create {context}: it is already registered as a source cluster")
+            elif not (iam and context == name + BREAKGLASS):
+                drop_context(config, context, replacement)
+        if iam:
+            upsert(config["clusters"], {"name": name, "cluster": {
+                "server": entry["kube_api_server"], "certificate-authority-data": entry["ca_data"]}})
+            upsert(config["users"], {"name": name, "user": iam_user(directory, root, name, entry, operator)})
+            upsert(config["contexts"], {"name": name, "context": {"cluster": name, "user": name}})
     # Rewriting an unchanged file would retrigger direnv's watch_file.
     if config != current or not path.exists():
         atomic_write(path, dump(config))
@@ -490,11 +530,12 @@ def remove_generated_contexts(directory, name):
     for user in config["users"]:
         context = user["name"]
         args = user.get("user", {}).get("exec", {}).get("args", [])
-        if (context == name and len(args) >= 4
-                and Path(args[0]).name == "cluster_access.py"
+        if len(args) < 4:
+            continue
+        if (context in (name, name + BREAKGLASS) and Path(args[0]).name == "cluster_access.py"
                 and args[1:4] == ["--exec-credential", "--cluster", name]):
             owned.add(context)
-        if (context == name + "-iam" and len(args) >= 4 and Path(args[0]).name == "iam_login.py"
+        if (context in (name, name + "-iam") and Path(args[0]).name == "iam_login.py"
                 and args[1:4] == ["credential", "--config", str(directory / f"{name}.iam.json")]):
             owned.add(context)
     if not owned:
@@ -564,6 +605,11 @@ def main():
     mrg.set_defaults(run=cmd_merge)
     talos = sub.add_parser("talosconfig", help="print the protected Talos config path for a Kubernetes context")
     talos.add_argument("context", nargs="?", help="defaults to the current Kubernetes context")
+    talos.add_argument("--role", choices=("os:reader", "os:operator", "os:admin"),
+                       help="Talos role to mint (default: os:operator)")
+    talos.add_argument("--talos-source", choices=("rbac", "mint", "pki"),
+                       help="certificate source: RBAC Secret through the IAM context (default for os:reader), "
+                            "local mint, or pki (signed by the Vault-compatible PKI for the IAM principal)")
     talos.set_defaults(run=cmd_talosconfig)
     args = parser.parse_args()
     if args.command == "build" and args.merge and args.module is None:

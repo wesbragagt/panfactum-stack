@@ -96,7 +96,7 @@ kubectl --kubeconfig "$operator_kubeconfig" auth whoami
 
 ### Generated context
 
-`pf-update-kube-talos` can add this login to the project kubeconfig as a `<cluster>-iam` context. Set `iam_profile` on the cluster's entry in the gitignored `.kube/config.talos.user.yaml`. The value is the AWS profile of the Identity Center role, IAM user or root user to sign in as. It is separate from `aws_profile`, which the Talos admin certificate context keeps using.
+`pf-update-kube-talos` can make this login the project kubeconfig's `<cluster>` context, and keep the Talos admin certificate as `<cluster>-breakglass`. Set `iam_profile` on the cluster's entry in the gitignored `.kube/config.talos.user.yaml`. The value is the AWS profile of the Identity Center role, IAM user or root user to sign in as. It is separate from `aws_profile`, which the `<cluster>-breakglass` context uses.
 
 ```yaml
 clusters:
@@ -107,25 +107,72 @@ clusters:
 
 ```sh
 pf-update-kube-talos --build
-kubectl --context my-cluster-iam auth whoami
+kubectl --context my-cluster auth whoami
 ```
 
-`build` copies the module's `iam_login` output into the cluster's entry in `.kube/cluster_info.talos`. `merge` writes that metadata to `.kube/<cluster>.iam.json`, only when its contents change, and adds a context whose cluster is the module's `kube_api_server` and `ca_data`. The context user runs `iam_login.py credential` with `--profile <iam_profile>` and `--aws-cli aws`, so it needs no Talos certificate. The `<cluster>` context is not changed.
+`build` copies the module's `iam_login` output into the cluster's entry in `.kube/cluster_info.talos`. `merge` writes that metadata to `.kube/<cluster>.iam.json`, only when its contents change, and writes the `<cluster>` context with the module's `kube_api_server` and `ca_data`. Its user runs `iam_login.py credential` with `--profile <iam_profile>` and `--aws-cli aws`, so it needs no Talos certificate. The Talos admin certificate user moves to `<cluster>-breakglass`. `merge` removes any stale `<cluster>-iam` context and moves a current context that pointed to it to `<cluster>`.
 
-Only the `vpn` transport is supported. For `bootstrap_public`, `merge` prints a message and skips the `-iam` context. It also skips the context, with a message, when `cluster_info.talos` has no `iam_login` entry for the cluster. Run `pf-update-kube-talos --build` after the module applies with the output.
+Only the `vpn` transport is supported. For `bootstrap_public`, `merge` prints a message and keeps the certificate `<cluster>` context. It does the same, with a message, when `cluster_info.talos` has no `iam_login` entry for the cluster. Neither case creates a `<cluster>-breakglass` context, and `merge` removes a stale one. Run `pf-update-kube-talos --build` after the module applies with the output.
 
-For a `vpn` cluster, `iam_profile` also switches the Terragrunt Kubernetes, kubectl and Helm providers to the `<cluster>-iam` context. `cluster-access.py --direct-provider-config` checks that context and returns it, and it fails with a message to run `pf-bootstrap-talos merge` when the context is missing or stale. Remove the `iam_profile` line to switch the providers back to the `<cluster>` context, which uses the Talos admin certificate.
+For a `vpn` cluster, `iam_profile` also makes the Terragrunt Kubernetes, kubectl and Helm providers use the IAM `<cluster>` context. `cluster-access.py --direct-provider-config` checks that the `<cluster>` context runs IAM login, and it fails with a message to run `pf-bootstrap-talos merge` when the context is missing or stale. Remove the `iam_profile` line to switch `<cluster>` and the providers back to the Talos admin certificate.
 
 ## Bootstrap and recovery
 
 IAM login cannot bootstrap itself. Until `kube_policies` is applied, and whenever IAM login is unavailable, use the Talos admin certificate. This covers the first `kube_policies` apply, an AWS outage, and a role recreated before the module applies its new ARN.
 
 Use a Superuser profile and the protected Talos credential source over the
-VPN. Pass the controller's private IP as the Talos endpoint.
+VPN. Pass the controller's private IP as the Talos endpoint. The helper mints a 1h `os:admin` certificate from the source and does not return the source file.
 
 ```sh
 talosconfig=$(python3 "$scripts/cluster_access.py" --talos-config \
   --cluster "$cluster_name" --profile "$superuser_profile" --region us-east-2 \
-  --source-talosconfig "$admin_talosconfig" --talos-endpoint "$controller_ip")
+  --source-talosconfig "$admin_talosconfig" --talos-endpoint "$controller_ip" \
+  --role os:admin)
 talosctl --talosconfig "$talosconfig" kubeconfig --merge=false "$admin_kubeconfig"
+```
+
+## Talos reader certificate from Kubernetes
+
+The module grants read-only Talos API access through Kubernetes RBAC. The controller runtime config renders one `KubeTalosAPIAccessConfig` document, because Talos accepts an unnamed document only once. It allows the roles `os:etcd:backup` and `os:reader` in the namespaces `etcd-backup` and `talos-operator-access`. Any listed namespace may request any listed role.
+
+Inline manifests create the namespace `talos-operator-access` and the `talos.dev/v1alpha1` ServiceAccount `operator-reader` with `roles: [os:reader]`. Talos writes a talosconfig to the Secret `operator-reader` under the key `config`. Its certificate has the subject `O=os:reader`, is valid for 6h, and Talos renews it within 1h of expiry.
+
+Every `pf:*` group can read Secrets, so every IAM login role can read this talosconfig. Only `pf:superusers` can create or change `talos.dev` ServiceAccounts, because `talos.dev` is not in `kube_policies/resources.txt`.
+
+The talosconfig endpoint is `talos.default`, which resolves only inside the cluster. From a workstation on the VPN, pass the controller's private IP and the file explicitly. The repository `talosctl` wrapper ignores `TALOSCONFIG`.
+
+```sh
+(umask 077; kubectl -n talos-operator-access get secret operator-reader -o jsonpath='{.data.config}' | base64 -d > "$reader_talosconfig")
+talosctl --talosconfig "$reader_talosconfig" -e "$controller_ip" -n "$controller_ip" version
+```
+
+### Fetching the reader talosconfig
+
+`cluster_access.py --talos-config --role os:reader` reads the Secret through the kubectl context named by `--cluster`, which is the IAM `<cluster>` context. It rewrites the endpoints and node to the private controller IP, because the embedded `talos.default` endpoint resolves only in the cluster. It prints the path of a 0600 file. `pf-bootstrap-talos talosconfig --role os:reader` does the same.
+
+`--talos-source mint` forces a local `os:reader` mint instead (a cluster with `talos_pki` metadata defaults to `pki`, see below), which needs Terraform state access and works while Kubernetes is down. A cluster without an IAM context must pass it. `os:operator` and `os:admin` always mint, and `--talos-source rbac` with them is a parser error.
+
+If the Secret read fails, the helper exits non-zero and names `--talos-source mint`. It does not fall back, so the credential type never changes silently. `.claude/skills/cluster-health/check.py` passes `--talos-source mint` for this reason.
+
+```sh
+pf-bootstrap-talos talosconfig --role os:reader
+pf-bootstrap-talos talosconfig --role os:reader --talos-source mint
+```
+
+### Fetching a talosconfig signed by the PKI
+
+`--talos-source pki` works for all three roles. The helper gets an STS web identity token for the cluster audience, exactly as `iam_login.py credential` does, and logs in at `/v1/auth/<auth_path>/login` with the role `os-reader`, `os-operator` or `os-admin`. It generates an Ed25519 key with `talosctl gen key`, builds a CSR with `openssl req` (CN `talos-client`) and posts only the CSR to `/v1/<sign_mount>/sign/<role>`. The key stays in a temporary directory under the state dir, and the engine client token is never written to disk. The talosconfig `ca` is `talos_ca_certificate` and `crt` is the signed certificate plus the returned `ca_chain`.
+
+The helper reads the engine from `talos_pki` (`address`, `auth_path`, `sign_mount`) in `cluster_info.talos`, and the AWS profile from `iam_profile` in `config.talos.user.yaml`. `vault_talos_pki` depends on `aws_kube_talos`, so `pf-bootstrap-talos build` cannot read its outputs. It copies an existing `talos_pki` entry into the rebuilt cluster entry and the entry is otherwise maintained by hand.
+
+A denied login or signature, an unreachable engine or missing metadata exits non-zero and names `--talos-source mint`. The helper does not fall back.
+
+The default source is `pki` for every role when the cluster entry in `cluster_info.talos` has a `talos_pki` block. Without that block the defaults are `rbac` for `os:reader` and `mint` for the other roles. The `talosctl` wrapper passes `--role` only when `PF_TALOS_ROLE` is set. Without a role, `pki` tries `os:admin`, `os:operator` and `os:reader` in order, uses the first login the engine accepts, and reuses the cached talosconfig until its certificate expires; other sources default to `os:operator`. A principal can sign only its mapped role: an explicit different role fails at login with HTTP 400 or at signing with 403, and the helper exits 1.
+
+Controllers trust the PKI only when the caller sets `accepted_client_cas` to the PKI CA PEM. `environments/homelab/us-east-2/aws_kube_talos` reads the public PEM from `talos-client-ca.pem` with `file()`, because `vault_talos_pki` depends on this module. Talos applies `machine.acceptedCAs` without a reboot. To stop trusting the PKI, remove the PEM from `accepted_client_cas` and apply. Issued certificates then stop working at the controller. The Terraform-issued `os:admin` certificate is unaffected.
+
+Break-glass without the PKI or Kubernetes: `--talos-source mint --role os:admin`, or `terragrunt output -raw talosconfig` from the caller directory.
+
+```sh
+pf-bootstrap-talos talosconfig --role os:reader --talos-source pki
 ```

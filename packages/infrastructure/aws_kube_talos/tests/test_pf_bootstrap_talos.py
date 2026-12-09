@@ -422,6 +422,17 @@ class PfBootstrapTalosTests(unittest.TestCase):
         self.assertEqual(info["one"]["iam_login"], IAM_LOGIN)
         self.assertNotIn("iam_login", info["two"])
 
+    def test_build_stores_talos_ca_certificate_only_when_the_module_outputs_it(self):
+        self.write_outputs("a", "one", talos_ca_certificate="Y2VydA==")
+        self.write_outputs("b", "two")
+        self.kube.mkdir(exist_ok=True)
+        (self.kube / "config.talos.yaml").write_text("clusters:\n  - module: a\n  - module: b\n")
+        result = self.run_cli("build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        info = json.loads((self.kube / "cluster_info.talos").read_text())["clusters"]
+        self.assertEqual(info["one"]["talos_ca_certificate"], "Y2VydA==")
+        self.assertNotIn("talos_ca_certificate", info["two"])
+
     def build_and_merge(self, user_text, **outputs):
         self.kube.mkdir(exist_ok=True)
         (self.kube / "config.talos.yaml").write_text("clusters:\n  - module: a\n")
@@ -431,7 +442,7 @@ class PfBootstrapTalosTests(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr)
         return self.run_cli("merge")
 
-    def test_iam_profile_adds_a_context_and_keeps_existing_contexts_byte_identical(self):
+    def test_iam_profile_moves_the_admin_certificate_to_breakglass(self):
         result = self.build_and_merge("- name: a\n  aws_profile: prof-a\n", iam_login=IAM_LOGIN)
         self.assertEqual(result.returncode, 0, result.stderr)
         before = self.config()
@@ -442,19 +453,59 @@ class PfBootstrapTalosTests(unittest.TestCase):
                                       iam_login=IAM_LOGIN)
         self.assertEqual(result.returncode, 0, result.stderr)
         after = self.config()
-        for key in ("clusters", "users", "contexts"):
-            self.assertEqual([item for item in after[key] if item["name"] != "a-iam"], before[key])
-        clusters = {item["name"]: item["cluster"] for item in after["clusters"]}
-        self.assertEqual(clusters["a-iam"], {"server": "https://api.example.internal:6443",
-                                             "certificate-authority-data": self.ca})
+        self.assertEqual(sorted(c["name"] for c in after["contexts"]), ["a", "a-breakglass"])
         users = {item["name"]: item["user"] for item in after["users"]}
-        self.assertEqual(users["a-iam"], {"exec": {
+        self.assertEqual(users["a-breakglass"], before["users"][0]["user"])
+        self.assertEqual(users["a"], {"exec": {
             "apiVersion": "client.authentication.k8s.io/v1", "command": "python3", "interactiveMode": "Never",
             "args": [str(SCRIPT.parent / "iam_login.py"), "credential", "--config", str(self.kube / "a.iam.json"),
                      "--profile", "iam-a", "--aws-cli", "aws"]}})
+        servers = {item["name"]: item["cluster"] for item in after["clusters"]}
+        self.assertEqual(servers["a"], servers["a-breakglass"])
+        self.assertEqual(servers["a"]["server"], "https://api.example.internal:6443")
         contexts = {item["name"]: item["context"] for item in after["contexts"]}
-        self.assertEqual(contexts["a-iam"], {"cluster": "a-iam", "user": "a-iam"})
+        self.assertEqual(contexts["a"], {"cluster": "a", "user": "a"})
+        self.assertEqual(contexts["a-breakglass"], {"cluster": "a-breakglass", "user": "a-breakglass"})
         self.assertEqual(json.loads((self.kube / "a.iam.json").read_text()), IAM_LOGIN)
+
+    def test_merge_removes_stale_iam_and_breakglass_contexts_and_moves_current_context(self):
+        iam_user = "- name: a\n  aws_profile: prof-a\n  iam_profile: iam-a\n"
+        self.assertEqual(self.build_and_merge(iam_user, iam_login=IAM_LOGIN).returncode, 0)
+        config = self.config()
+        for kind, key in (("clusters", "cluster"), ("users", "user"), ("contexts", "context")):
+            entry = next(item for item in config[kind] if item["name"] == "a")
+            config[kind].append({**entry, "name": "a-iam"})
+        config["current-context"] = "a-iam"
+        (self.kube / "config").write_text(json.dumps(config))
+        self.assertEqual(self.run_cli("merge").returncode, 0)
+        names = [c["name"] for c in self.config()["contexts"]]
+        self.assertEqual(sorted(names), ["a", "a-breakglass"])
+        self.assertEqual(self.config()["current-context"], "a")
+        for kind in ("clusters", "users"):
+            self.assertNotIn("a-iam", [item["name"] for item in self.config()[kind]])
+
+        self.assertEqual(self.build_and_merge("- name: a\n  aws_profile: prof-a\n", iam_login=IAM_LOGIN).returncode, 0)
+        after = self.config()
+        self.assertEqual([c["name"] for c in after["contexts"]], ["a"])
+        self.assertEqual([item["name"] for item in after["users"]], ["a"])
+        self.assertIn("--exec-credential", after["users"][0]["user"]["exec"]["args"][1])
+
+    def test_removing_breakglass_clears_a_current_context_that_pointed_to_it(self):
+        iam_user = "- name: a\n  aws_profile: prof-a\n  iam_profile: iam-a\n"
+        self.assertEqual(self.build_and_merge(iam_user, iam_login=IAM_LOGIN).returncode, 0)
+        config = self.config()
+        config["current-context"] = "a-breakglass"
+        (self.kube / "config").write_text(json.dumps(config))
+        self.assertEqual(self.build_and_merge("- name: a\n  aws_profile: prof-a\n", iam_login=IAM_LOGIN).returncode, 0)
+        self.assertEqual(self.config()["current-context"], "")
+
+    def test_iam_merge_is_idempotent(self):
+        user = "- name: a\n  aws_profile: prof-a\n  iam_profile: iam-a\n"
+        self.assertEqual(self.build_and_merge(user, iam_login=IAM_LOGIN).returncode, 0)
+        config = self.kube / "config"
+        before = config.read_bytes()
+        self.assertEqual(self.run_cli("merge").returncode, 0)
+        self.assertEqual(config.read_bytes(), before)
 
     def test_iam_metadata_file_is_rewritten_only_when_its_contents_change(self):
         user = "- name: a\n  aws_profile: prof-a\n  iam_profile: iam-a\n"
@@ -477,8 +528,8 @@ class PfBootstrapTalosTests(unittest.TestCase):
                     f"- name: a\n  aws_profile: prof-a\n  iam_profile: iam-a\n  transport: {transport}\n",
                     iam_login=IAM_LOGIN, **extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f"a uses transport {transport}; a-iam supports only vpn", result.stderr)
-                self.assertNotIn("a-iam", [c["name"] for c in self.config()["contexts"]])
+                self.assertIn(f"a uses transport {transport}; IAM login supports only vpn", result.stderr)
+                self.assertEqual([c["name"] for c in self.config()["contexts"]], ["a"])
                 self.assertFalse((self.kube / "a.iam.json").exists())
 
     def test_iam_profile_without_cluster_metadata_skips_with_a_message(self):

@@ -192,6 +192,25 @@ variable "etcd_backup_schedule" {
   default     = "0 * * * *"
 }
 
+variable "etcd_defrag" {
+  description = "Run a CronJob that defragments a controller's etcd member only when its database exceeds 50% of the 2 GiB quota and less than 50% of it is in use. null disables it and its os:operator Talos access. Defaults: schedule \"0 4 * * *\", time_zone \"Etc/UTC\"."
+  type = object({
+    schedule  = optional(string, "0 4 * * *")
+    time_zone = optional(string, "Etc/UTC")
+  })
+  default = null
+
+  validation {
+    condition     = var.etcd_defrag == null || trimspace(var.etcd_defrag.schedule) != ""
+    error_message = "etcd_defrag.schedule must not be empty."
+  }
+
+  validation {
+    condition     = var.etcd_defrag == null || alltrue([for node in var.control_plane : node.private_ip != null])
+    error_message = "etcd_defrag needs a fixed private_ip on every control_plane entry; talosctl must name each controller."
+  }
+}
+
 variable "etcd_pre_membership_snapshot_enabled" {
   description = "Run the etcd-backup CronJob and wait for it before creating controllers that join an existing cluster."
   type        = bool
@@ -232,19 +251,14 @@ variable "machine_secrets" {
   default   = null
 }
 
-variable "client_configuration" {
-  description = "Talos admin client credentials (base64 CA, certificate, key) that Terraform uses for the Talos API. Signed by the os CA in machine_secrets; produced by scripts/gen_talos_secrets.py."
-  type = object({
-    ca_certificate     = string
-    client_certificate = string
-    client_key         = string
-  })
-  sensitive = true
-  default   = null
-}
-
 variable "panfactum_scheduler_enabled" {
   description = "Enable the Panfactum Kubernetes scheduler profile alongside the default scheduler."
+  type        = bool
+  default     = false
+}
+
+variable "monitoring_enabled" {
+  description = "Expose etcd, kube-controller-manager and kube-scheduler metrics on all interfaces for Prometheus. Enabling it on running controllers needs a reboot before etcd serves metrics."
   type        = bool
   default     = false
 }
@@ -256,7 +270,7 @@ variable "control_plane_config_patches" {
 }
 
 variable "secrets_bundle" {
-  description = "Decrypted talosctl secrets bundle, including clientconfig. Keep the source SOPS-encrypted."
+  description = "Decrypted talosctl secrets bundle. Its clientconfig block is ignored; Terraform issues its own admin certificate from the os CA. Keep the source SOPS-encrypted."
   type        = any
   default     = null
   sensitive   = true
@@ -343,5 +357,17 @@ variable "extra_principal_arns" {
   validation {
     condition     = length(distinct(flatten(values(var.extra_principal_arns)))) == length(flatten(values(var.extra_principal_arns)))
     error_message = "An IAM principal ARN may appear in only one extra_principal_arns group."
+  }
+}
+
+variable "accepted_client_cas" {
+  description = "PEM CA certificates added to machine.acceptedCAs on control planes, so Talos API client certificates issued by these CAs are accepted. The Terraform-issued os:admin certificate keeps working."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for pem in var.accepted_client_cas : can(regex("^\\s*-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----\\s*$", pem))])
+    error_message = "Each accepted_client_cas entry must be a single PEM certificate."
   }
 }

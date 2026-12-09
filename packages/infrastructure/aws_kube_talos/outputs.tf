@@ -107,9 +107,8 @@ output "etcd_backup_cronjob_manifest" {
   value       = yamlencode(one([for manifest in local.backup_manifests : manifest if manifest.kind == "CronJob"]))
 }
 
-output "node_bootstrap" {
-  description = "Cluster metadata for generating a Talos worker configuration outside this module."
-  value = {
+locals {
+  node_bootstrap = {
     cluster_name       = var.cluster_name
     cluster_endpoint   = local.worker_cluster_endpoint
     talos_version      = var.talos_version
@@ -118,6 +117,27 @@ output "node_bootstrap" {
     pod_subnets        = var.pod_subnets
     service_subnets    = var.service_subnets
   }
+}
+
+output "node_bootstrap" {
+  description = "Cluster metadata for generating a Talos worker configuration outside this module."
+  value       = local.node_bootstrap
+}
+
+output "worker_bootstrap" {
+  description = "Input for the kube_karpenter_node_pools talos_worker_bootstrap variable: node_bootstrap plus the worker secrets, so callers need no SOPS decryption."
+  value = merge(local.node_bootstrap, {
+    secrets_bundle = {
+      certs = {
+        os  = { crt = local.machine_secrets.certs.os.cert }
+        k8s = { crt = local.machine_secrets.certs.k8s.cert }
+      }
+      cluster    = local.machine_secrets.cluster
+      secrets    = { bootstraptoken = local.machine_secrets.secrets.bootstrap_token }
+      trustdinfo = local.machine_secrets.trustdinfo
+    }
+  })
+  sensitive = true
 }
 
 output "talos_ami_id" {
@@ -148,4 +168,14 @@ output "bootstrap_public_kube_url" {
 output "bootstrap_public_node" {
   description = "Private IP of the controller targeted by the temporary public load balancer."
   value       = local.bootstrap_public_enabled ? local.bootstrap_node : null
+}
+
+output "iam_login_role_groups" {
+  description = "Map of IAM principal ARN to Panfactum group (pf:superusers, pf:admins, pf:readers, pf:restricted-readers) used by the IAM login. ARNs only."
+  value       = local.iam_login_role_groups
+}
+
+output "talos_ca_certificate" {
+  description = "Base64-encoded public Talos os CA certificate. Never includes the key."
+  value       = nonsensitive(local.machine_secrets.certs.os.cert)
 }

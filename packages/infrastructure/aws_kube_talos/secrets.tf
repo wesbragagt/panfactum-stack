@@ -14,9 +14,31 @@ locals {
     }
     trustdinfo = var.secrets_bundle.trustdinfo
   }
-  client_configuration = var.secrets_bundle == null ? var.client_configuration : {
-    ca_certificate     = var.secrets_bundle.clientconfig.ca
-    client_certificate = var.secrets_bundle.clientconfig.crt
-    client_key         = var.secrets_bundle.clientconfig.key
+  client_configuration = {
+    ca_certificate     = local.machine_secrets.certs.os.cert
+    client_certificate = base64encode(tls_locally_signed_cert.admin.cert_pem)
+    client_key         = base64encode(tls_private_key.admin.private_key_pem)
   }
+}
+
+resource "tls_private_key" "admin" {
+  algorithm = "ED25519"
+}
+
+resource "tls_cert_request" "admin" {
+  private_key_pem = tls_private_key.admin.private_key_pem
+
+  subject {
+    organization = "os:admin"
+  }
+}
+
+# NOTE: Talos writes the os CA key as PKCS#8 under an "ED25519 PRIVATE KEY" header, which the tls provider rejects.
+resource "tls_locally_signed_cert" "admin" {
+  cert_request_pem      = tls_cert_request.admin.cert_request_pem
+  ca_private_key_pem    = replace(base64decode(local.machine_secrets.certs.os.key), "ED25519 PRIVATE KEY", "PRIVATE KEY")
+  ca_cert_pem           = base64decode(local.machine_secrets.certs.os.cert)
+  validity_period_hours = 8760
+  early_renewal_hours   = 720
+  allowed_uses          = ["digital_signature", "client_auth"]
 }

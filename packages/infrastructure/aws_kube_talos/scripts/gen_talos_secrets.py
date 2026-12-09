@@ -2,14 +2,12 @@
 """Generate the Talos secrets bundle once and write it SOPS-encrypted.
 
 The plaintext only ever exists in a 0700 temp directory that is removed on exit.
-The bundle is `talosctl gen secrets` output plus a `clientconfig` block (the admin
-credentials Terraform uses for the Talos API), so `talosctl gen config
---with-secrets` accepts the decrypted file unchanged.
+The bundle is `talosctl gen secrets` output. Terraform issues its own admin client
+certificate from the os CA, so the bundle holds no client credentials.
 """
 import argparse
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -36,17 +34,6 @@ def main():
         secrets = work / "secrets.yaml"
         subprocess.run(["talosctl", "gen", "secrets", "--output-file", str(secrets)],
                        check=True, stdout=subprocess.DEVNULL)
-
-        # The cluster name and endpoint only label the talosconfig; the credentials come from the secrets.
-        subprocess.run(["talosctl", "gen", "config", "bundle", "https://localhost:6443",
-                        "--with-secrets", str(secrets), "--output-types", "talosconfig",
-                        "--output", str(work / "talosconfig")],
-                       check=True, stdout=subprocess.DEVNULL)
-        config = (work / "talosconfig").read_text()
-        client = {key: re.search(rf"^\s+{key}: (\S+)$", config, re.MULTILINE).group(1)
-                  for key in ("ca", "crt", "key")}
-        with secrets.open("a") as file:
-            file.write("clientconfig:\n" + "".join(f"  {key}: {value}\n" for key, value in client.items()))
 
         encrypted = work / "encrypted.yaml"
         with encrypted.open("w") as file:
