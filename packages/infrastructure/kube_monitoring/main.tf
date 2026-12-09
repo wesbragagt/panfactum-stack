@@ -42,6 +42,10 @@ locals {
   name      = "monitoring"
   namespace = module.namespace.namespace
 
+  alertmanager_receivers_secret = "alertmanager-receivers"
+  # NOTE: Projects the sensitive receivers without webhook URLs so plans can show the Alertmanager routing diff.
+  alert_routing = nonsensitive([for r in var.alert_receivers : { name = r.name, min_severity = r.min_severity, channel = r.slack.channel }])
+
   talos_control_plane_monitoring = length(var.talos_control_plane_ips) > 0
 
   default_tracked_labels = [
@@ -478,6 +482,17 @@ module "aws_permissions" {
   oidc_issuer_url           = var.oidc_issuer_url
   cluster_subnet_ids        = var.cluster_subnet_ids
   ip_restrictions_enabled   = var.ip_restrictions_enabled
+}
+
+resource "kubernetes_secret" "alertmanager_receivers" {
+  count = length(local.alert_routing) > 0 ? 1 : 0
+
+  metadata {
+    name      = local.alertmanager_receivers_secret
+    namespace = local.namespace
+    labels    = module.util_alertmanager.labels
+  }
+  data = { for r in var.alert_receivers : r.name => r.slack.webhook_url }
 }
 
 resource "kubernetes_secret" "grafana_creds" {
@@ -1015,7 +1030,31 @@ resource "helm_release" "prometheus_stack" {
         service = {
           labels = module.util_alertmanager.labels
         }
+        config = {
+          route = {
+            routes = concat(
+              [{ receiver = "null", matchers = ["alertname = \"Watchdog\""] }],
+              [for r in local.alert_routing : {
+                receiver = r.name
+                matchers = [r.min_severity == "warning" ? "severity =~ \"warning|critical\"" : "severity = \"critical\""]
+                continue = true
+              }]
+            )
+          }
+          receivers = concat(
+            [{ name = "null" }],
+            [for r in local.alert_routing : {
+              name = r.name
+              slack_configs = [merge({
+                api_url_file  = "/etc/alertmanager/secrets/${local.alertmanager_receivers_secret}/${r.name}"
+                send_resolved = true
+              }, r.channel == null ? {} : { channel = r.channel })]
+            }]
+          )
+        }
         alertmanagerSpec = {
+          # NOTE: Prometheus Operator mounts each listed Secret at /etc/alertmanager/secrets/<name>/, which api_url_file reads.
+          secrets = length(local.alert_routing) > 0 ? [local.alertmanager_receivers_secret] : []
           podMetadata = {
             labels = module.util_alertmanager.labels
           }
@@ -1261,7 +1300,7 @@ resource "helm_release" "prometheus_stack" {
   }
 
   timeout    = 60 * 15
-  depends_on = [module.grafana_db]
+  depends_on = [module.grafana_db, kubernetes_secret.alertmanager_receivers]
 }
 
 /***************************************

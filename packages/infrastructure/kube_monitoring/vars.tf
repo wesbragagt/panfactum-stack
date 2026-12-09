@@ -519,6 +519,40 @@ variable "oidc_issuer_url" {
   default     = null
 }
 
+variable "alert_receivers" {
+  description = "Additional Alertmanager receivers. Each receiver gets alerts at or above min_severity (critical or warning). Slack webhook URLs are stored in a Kubernetes Secret and read by Alertmanager from a file."
+  type = list(object({
+    name         = string
+    min_severity = optional(string, "critical")
+    slack = object({
+      webhook_url = string
+      channel     = optional(string)
+    })
+  }))
+  default   = []
+  sensitive = true
+
+  validation {
+    condition     = alltrue([for r in var.alert_receivers : contains(["critical", "warning"], r.min_severity)])
+    error_message = "min_severity must be critical or warning."
+  }
+
+  validation {
+    condition     = length(distinct([for r in var.alert_receivers : r.name])) == length(var.alert_receivers)
+    error_message = "Receiver names must be unique."
+  }
+
+  validation {
+    condition     = alltrue([for r in var.alert_receivers : r.name != "null"])
+    error_message = "The receiver name null is reserved for the Watchdog route."
+  }
+
+  validation {
+    condition     = alltrue([for r in var.alert_receivers : can(regex("^[a-z0-9-]+$", r.name))])
+    error_message = "Receiver names are used as Secret keys and must match ^[a-z0-9-]+$."
+  }
+}
+
 variable "cluster_subnet_ids" {
   description = "Forwarded to every AWS service-account authentication module, including Grafana PostgreSQL."
   type        = list(string)
