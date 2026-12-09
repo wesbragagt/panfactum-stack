@@ -443,3 +443,37 @@ run "talos_pools_allow_only_arm64" {
     error_message = "Talos pools must not allow amd64 because the node classes have no amd64 AMI."
   }
 }
+
+run "instance_families_override" {
+  command = plan
+
+  variables {
+    instance_families = ["c7g", "m7g", "r6g", "t4g"]
+  }
+
+  assert {
+    condition = one([
+      for r in yamldecode(kubectl_manifest.spot_arm_node_pool[0].yaml_body).spec.template.spec.requirements :
+      r.values if r.key == "karpenter.k8s.aws/instance-family"
+    ]) == ["c7g", "m7g", "r6g", "t4g"]
+    error_message = "The non-burstable pools must use exactly the supplied families."
+  }
+
+  assert {
+    condition = one([
+      for r in yamldecode(kubectl_manifest.burstable_arm_node_pool[0].yaml_body).spec.template.spec.requirements :
+      r.values if r.key == "karpenter.k8s.aws/instance-family"
+    ]) == ["c7g", "m7g", "r6g", "t4g", "t3", "t3a", "c7i-flex", "m7i-flex"]
+    error_message = "The burstable pools must keep their burstable families once, without duplicates."
+  }
+}
+
+run "instance_families_rejects_empty" {
+  command = plan
+
+  variables {
+    instance_families = []
+  }
+
+  expect_failures = [var.instance_families]
+}

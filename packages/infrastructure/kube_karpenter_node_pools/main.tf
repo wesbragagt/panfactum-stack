@@ -65,6 +65,8 @@ locals {
     "r6a"
   ]
 
+  instance_families = coalesce(var.instance_families, local.base_instance_families)
+
   // Blacklisted sizes
   // These sizes are not allowed as bare metals instances are incompatible
   // with our base AMI
@@ -114,7 +116,7 @@ locals {
       {
         key      = "karpenter.k8s.aws/instance-family"
         operator = "In"
-        values   = local.base_instance_families
+        values   = local.instance_families
       }
     ]
   )
@@ -125,8 +127,8 @@ locals {
       {
         key      = "karpenter.k8s.aws/instance-family"
         operator = "In"
-        values = concat(
-          local.base_instance_families,
+        values = distinct(concat(
+          local.instance_families,
           [
             "t4g",
             "t3",
@@ -134,7 +136,7 @@ locals {
             "c7i-flex",
             "m7i-flex"
           ]
-        )
+        ))
       }
     ]
   )

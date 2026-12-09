@@ -134,6 +134,17 @@ variable "max_node_memory_mb" {
   default     = 65536
 }
 
+variable "instance_families" {
+  description = "Instance families for the general pools. Defaults to the module's built-in list. The burstable pools also get their burstable families."
+  type        = list(string)
+  default     = null
+
+  validation {
+    condition     = var.instance_families == null ? true : length(var.instance_families) > 0
+    error_message = "instance_families must not be empty when set."
+  }
+}
+
 variable "min_node_cpu" {
   description = "The minimum number of vCPUs for any single provisioned node"
   type        = number
