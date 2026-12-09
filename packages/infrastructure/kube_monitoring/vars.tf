@@ -526,7 +526,6 @@ variable "alert_receivers" {
     min_severity = optional(string, "critical")
     slack = object({
       webhook_url = string
-      channel     = optional(string)
     })
   }))
   default   = []

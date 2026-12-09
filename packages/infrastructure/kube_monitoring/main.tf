@@ -44,7 +44,7 @@ locals {
 
   alertmanager_receivers_secret = "alertmanager-receivers"
   # NOTE: Projects the sensitive receivers without webhook URLs so plans can show the Alertmanager routing diff.
-  alert_routing = nonsensitive([for r in var.alert_receivers : { name = r.name, min_severity = r.min_severity, channel = r.slack.channel }])
+  alert_routing = nonsensitive([for r in var.alert_receivers : { name = r.name, min_severity = r.min_severity }])
 
   talos_control_plane_monitoring = length(var.talos_control_plane_ips) > 0
 
@@ -1045,10 +1045,10 @@ resource "helm_release" "prometheus_stack" {
             [{ name = "null" }],
             [for r in local.alert_routing : {
               name = r.name
-              slack_configs = [merge({
+              slack_configs = [{
                 api_url_file  = "/etc/alertmanager/secrets/${local.alertmanager_receivers_secret}/${r.name}"
                 send_resolved = true
-              }, r.channel == null ? {} : { channel = r.channel })]
+              }]
             }]
           )
         }
