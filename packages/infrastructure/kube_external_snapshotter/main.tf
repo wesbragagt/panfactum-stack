@@ -210,10 +210,6 @@ resource "kubectl_manifest" "vpa_controller" {
     spec = {
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"

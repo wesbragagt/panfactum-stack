@@ -176,10 +176,6 @@ resource "kubectl_manifest" "vpa_alloy" {
       }
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"

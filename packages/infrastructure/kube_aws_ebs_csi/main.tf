@@ -445,10 +445,6 @@ resource "kubectl_manifest" "vpa_deployment" {
     spec = {
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"
@@ -475,10 +471,6 @@ resource "kubectl_manifest" "vpa_daemonset" {
     spec = {
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"

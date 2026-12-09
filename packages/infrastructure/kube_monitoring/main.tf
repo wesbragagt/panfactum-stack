@@ -2084,10 +2084,6 @@ resource "kubectl_manifest" "vpa_prometheus_operator" {
     spec = {
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"
@@ -2114,10 +2110,6 @@ resource "kubectl_manifest" "vpa_prometheus_operator_webhook" {
     spec = {
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"
@@ -2144,10 +2136,6 @@ resource "kubectl_manifest" "vpa_grafana" {
     spec = {
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"
@@ -2174,10 +2162,6 @@ resource "kubectl_manifest" "vpa_node_exporter" {
     spec = {
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"
@@ -2212,10 +2196,6 @@ resource "kubectl_manifest" "vpa_kube_state_metrics" {
       }
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"
@@ -2250,10 +2230,6 @@ resource "kubectl_manifest" "vpa_prometheus" {
       }
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "monitoring.coreos.com/v1"
@@ -2289,10 +2265,6 @@ resource "kubectl_manifest" "vpa_thanos_compactor" {
       }
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "batch/v1"
@@ -2319,10 +2291,6 @@ resource "kubectl_manifest" "vpa_thanos_bucket_web" {
     spec = {
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"
@@ -2357,10 +2325,6 @@ resource "kubectl_manifest" "vpa_thanos_store_gateway" {
       }
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"
@@ -2395,10 +2359,6 @@ resource "kubectl_manifest" "vpa_thanos_query_frontend" {
       }
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"
@@ -2433,10 +2393,6 @@ resource "kubectl_manifest" "vpa_thanos_query" {
       }
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [{
-          resources         = ["cpu", "memory"]
-          changeRequirement = "TargetHigherThanRequests"
-        }]
       }
       targetRef = {
         apiVersion = "apps/v1"

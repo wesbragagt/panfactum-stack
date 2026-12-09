@@ -131,12 +131,6 @@ resource "kubectl_manifest" "vpa" {
     spec = {
       updatePolicy = {
         updateMode = "InPlaceOrRecreate"
-        evictionRequirements = [
-          {
-            resources         = ["cpu", "memory"]
-            changeRequirement = "TargetHigherThanRequests"
-          }
-        ]
       }
       targetRef = {
         apiVersion = "argoproj.io/v1alpha1"
