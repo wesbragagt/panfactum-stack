@@ -156,10 +156,12 @@ locals {
     values   = ["amd64"]
   }]
 
+  // NOTE: The Talos node classes only carry the arm64 Talos AMI, so an amd64 NodeClaim fails
+  // with "no instance types satisfy requirements of amis" and holds its pods Pending.
   any_arch_requirements = [{
     key      = "kubernetes.io/arch"
     operator = "In"
-    values   = ["amd64", "arm64"]
+    values   = local.cluster_type == "talos" ? ["arm64"] : ["amd64", "arm64"]
   }]
 
   spot_taints = [

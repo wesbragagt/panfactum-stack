@@ -422,3 +422,24 @@ run "linkerd_startup_taint_can_be_disabled" {
     error_message = "Disabling Linkerd startup gating must retain the Cilium and EBS CSI taints."
   }
 }
+
+run "talos_pools_allow_only_arm64" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for body in [
+        kubectl_manifest.spot_arm_node_pool[0].yaml_body,
+        kubectl_manifest.wf_spot_arm_node_pool[0].yaml_body,
+        kubectl_manifest.burstable_arm_node_pool[0].yaml_body,
+        kubectl_manifest.wf_burstable_arm_node_pool[0].yaml_body,
+        kubectl_manifest.on_demand_arm_node_pool[0].yaml_body,
+        kubectl_manifest.wf_on_demand_arm_node_pool[0].yaml_body,
+        ] : one([
+          for r in yamldecode(body).spec.template.spec.requirements :
+          r.values if r.key == "kubernetes.io/arch"
+      ]) == ["arm64"]
+    ])
+    error_message = "Talos pools must not allow amd64 because the node classes have no amd64 AMI."
+  }
+}
