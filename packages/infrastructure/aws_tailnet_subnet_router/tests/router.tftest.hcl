@@ -2,12 +2,6 @@ mock_provider "aws" {
   mock_data "aws_route53_zone" {
     defaults = { name = "example.com." }
   }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "000000000000" }
-  }
   mock_data "aws_vpc" {
     defaults = { cidr_block = "10.0.0.0/16" }
   }
@@ -67,14 +61,14 @@ run "single_router_boot_configuration" {
     condition = alltrue([
       for router in aws_launch_template.router :
       !strcontains(base64decode(router.user_data), var.tailscale_oauth_client_secret) &&
-      strcontains(base64decode(router.user_data), "--name /tailscale-subnet-router/tailscale-oauth-client-secret") &&
+      strcontains(base64decode(router.user_data), "--secret-id '${aws_secretsmanager_secret.enrollment.arn}'") &&
       strcontains(base64decode(router.user_data), "tailscale-1.104.7-1") &&
       strcontains(base64decode(router.user_data), "file:$auth_file") &&
       strcontains(base64decode(router.user_data), "--advertise-routes=10.0.64.0/18,10.0.0.2/32") &&
       !strcontains(base64decode(router.user_data), "--advertise-exit-node") &&
       !strcontains(base64decode(router.user_data), "--accept-routes")
     ])
-    error_message = "Boot configuration must reference only the SSM parameter and intended routes."
+    error_message = "Boot configuration must reference only the enrollment secret and intended routes."
   }
   assert {
     condition = alltrue([
@@ -86,20 +80,16 @@ run "single_router_boot_configuration" {
   }
 }
 
-run "enrollment_parameter_policy" {
+run "router_reads_only_its_enrollment_secret" {
   command = apply
   assert {
-    condition = toset([for statement in data.aws_iam_policy_document.router.statement : statement.effect]) == toset(["Allow", "Deny"]) && alltrue([
+    condition = length(data.aws_iam_policy_document.router.statement) == 1 && alltrue([
       for statement in data.aws_iam_policy_document.router.statement :
-      statement.effect == "Deny" ? (
-        statement.actions == toset(["ssm:GetParameter", "ssm:GetParameters"]) &&
-        statement.not_resources == toset([aws_ssm_parameter.oauth_secret[0].arn])
-        ) : (
-        statement.actions == toset(["ssm:GetParameter"]) &&
-        statement.resources == toset([aws_ssm_parameter.oauth_secret[0].arn])
-      )
+      statement.effect == "Allow" &&
+      statement.actions == toset(["secretsmanager:GetSecretValue"]) &&
+      statement.resources == toset([aws_secretsmanager_secret.enrollment.arn])
     ])
-    error_message = "The router credential policy must permit only its enrollment parameter."
+    error_message = "The router policy must permit only reading its enrollment secret."
   }
 }
 
@@ -129,10 +119,10 @@ run "managed_headscale_dedicated" {
   variables {
     ha_enabled        = true
     split_dns_domains = ["homelab-talos-2.internal"]
-    backend = "headscale"
+    backend           = "headscale"
     headscale = {
-      hostname  = "headscale.example.com"
-      zone_id   = "Z123"
+      hostname = "headscale.example.com"
+      zone_id  = "Z123"
     }
   }
 
@@ -159,10 +149,19 @@ run "managed_headscale_dedicated" {
   assert {
     condition = alltrue([
       for router in aws_launch_template.router :
-      strcontains(base64decode(router.user_data), "--name /tailscale-subnet-router/headscale-router-enrollment") &&
+      strcontains(base64decode(router.user_data), "--secret-id '${aws_secretsmanager_secret.enrollment.arn}'") &&
       strcontains(base64decode(router.user_data), "--login-server='https://headscale.example.com'")
-    ]) && length(aws_ssm_parameter.oauth_secret) == 0 && length(tailscale_dns_split_nameservers.vpc) == 0
+    ]) && length(aws_secretsmanager_secret_version.oauth_secret) == 0 && length(tailscale_dns_split_nameservers.vpc) == 0
     error_message = "Routers must enroll with a server-issued key and Headscale controls split DNS."
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.headscale_enrollment[0].policy).Statement == [{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:PutSecretValue"]
+      Resource = aws_secretsmanager_secret.enrollment.arn
+    }]
+    error_message = "The Headscale server may only write the router enrollment secret."
   }
 }
 
@@ -202,7 +201,7 @@ run "tailscale_rejects_headscale_configuration" {
     backend = "tailscale"
     headscale = {
       hostname = "headscale.example.com"
-      zone_id = "Z123"
+      zone_id  = "Z123"
     }
   }
   expect_failures = [aws_security_group.router]

@@ -51,7 +51,7 @@ variable "tailscale_tag" {
 }
 
 variable "tailscale_oauth_client_secret" {
-  description = "OAuth client secret (tskey-client-...) with the auth_keys scope. Routers read it from SSM at boot to mint their own ephemeral keys."
+  description = "OAuth client secret (tskey-client-...) with the auth_keys scope. Routers read it from Secrets Manager at boot to mint their own ephemeral keys."
   type        = string
   sensitive   = true
   default     = null

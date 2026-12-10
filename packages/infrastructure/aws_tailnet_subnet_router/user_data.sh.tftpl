@@ -23,7 +23,7 @@ trap 'rm -f "$auth_file"' EXIT
 
 # NOTE: The attached IAM policy can take time to propagate to a new instance.
 for ((attempt = 1; ; attempt++)); do
-  if secret="$(aws ssm get-parameter --region ${region} --name ${parameter} --with-decryption --query Parameter.Value --output text)"; then
+  if secret="$(aws secretsmanager get-secret-value --region ${region} --secret-id '${secret_id}' --query SecretString --output text)"; then
     break
   fi
   ((attempt < ${managed ? 180 : 6})) || exit 1
@@ -58,7 +58,7 @@ tailscale up \
   ((attempt < ${managed ? 60 : 12})) || exit 1
 %{ if managed ~}
   # NOTE: The server may have replaced the key after this host first read it.
-  if secret="$(aws ssm get-parameter --region ${region} --name ${parameter} --with-decryption --query Parameter.Value --output text)"; then
+  if secret="$(aws secretsmanager get-secret-value --region ${region} --secret-id '${secret_id}' --query SecretString --output text)"; then
     printf '%s\n' "$secret" > "$auth_file"
     unset secret
   fi

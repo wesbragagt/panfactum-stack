@@ -25,14 +25,6 @@ locals {
   hosted_tailscale = var.backend == "tailscale"
   headscale_url    = var.headscale == null ? null : "https://${var.headscale.hostname}"
 
-  enrollment = var.headscale == null ? {
-    arn  = aws_ssm_parameter.oauth_secret[0].arn
-    name = aws_ssm_parameter.oauth_secret[0].name
-    } : {
-    arn  = local.managed_enrollment_arn
-    name = local.managed_enrollment_name
-  }
-
   routers = {
     for name in local.subnet_names : name => {
       subnet_id = data.aws_subnet.router[name].id
@@ -60,21 +52,34 @@ data "aws_subnet" "router" {
   }
 }
 
-data "aws_ssm_parameter" "ami" {
-  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+data "aws_ami" "al2023" {
+  most_recent = true
+  owners      = ["amazon"]
+
+  filter {
+    name   = "name"
+    values = ["al2023-ami-2023.*-kernel-*-arm64"]
+  }
+
+  filter {
+    name   = "architecture"
+    values = ["arm64"]
+  }
 }
 
 ##########################################################################
 ## Tailscale credential
 ##########################################################################
 
-# Routers exchange the OAuth secret for a fresh key at boot, so replacements never hit key expiry
-moved {
-  from = aws_ssm_parameter.oauth_secret
-  to   = aws_ssm_parameter.oauth_secret[0]
+# NOTE: Routers exchange the OAuth secret for a fresh key at boot, so replacements never hit key expiry.
+# NOTE: With Headscale, the server writes a renewed enrollment key to this secret at runtime, outside OpenTofu state.
+resource "aws_secretsmanager_secret" "enrollment" {
+  name                    = "${var.name}/${var.headscale == null ? "tailscale-oauth-client-secret" : "headscale-router-enrollment"}"
+  recovery_window_in_days = 0
+  tags                    = data.pf_aws_tags.tags.tags
 }
 
-resource "aws_ssm_parameter" "oauth_secret" {
+resource "aws_secretsmanager_secret_version" "oauth_secret" {
   count = var.headscale == null ? 1 : 0
 
   lifecycle {
@@ -84,10 +89,8 @@ resource "aws_ssm_parameter" "oauth_secret" {
     }
   }
 
-  name  = "/${var.name}/tailscale-oauth-client-secret"
-  type  = "SecureString"
-  value = var.tailscale_oauth_client_secret
-  tags  = data.pf_aws_tags.tags.tags
+  secret_id     = aws_secretsmanager_secret.enrollment.id
+  secret_string = var.tailscale_oauth_client_secret
 }
 
 ##########################################################################
@@ -107,15 +110,8 @@ data "aws_iam_policy_document" "assume" {
 data "aws_iam_policy_document" "router" {
   statement {
     effect    = "Allow"
-    actions   = ["ssm:GetParameter"]
-    resources = [local.enrollment.arn]
-  }
-
-  # NOTE: AmazonSSMManagedInstanceCore grants both parameter reads on all resources.
-  statement {
-    effect        = "Deny"
-    actions       = ["ssm:GetParameter", "ssm:GetParameters"]
-    not_resources = [local.enrollment.arn]
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.enrollment.arn]
   }
 }
 
@@ -128,12 +124,6 @@ resource "aws_iam_role" "router" {
 resource "aws_iam_role_policy" "router" {
   role   = aws_iam_role.router.id
   policy = data.aws_iam_policy_document.router.json
-}
-
-# SSM sessions let operators debug a router that never joined the tailnet
-resource "aws_iam_role_policy_attachment" "ssm" {
-  role       = aws_iam_role.router.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_instance_profile" "router" {
@@ -185,7 +175,7 @@ resource "aws_launch_template" "router" {
   for_each = local.routers
 
   name_prefix            = "${each.value.hostname}-"
-  image_id               = data.aws_ssm_parameter.ami.insecure_value
+  image_id               = data.aws_ami.al2023.id
   instance_type          = var.instance_type
   update_default_version = true
 
@@ -217,7 +207,7 @@ resource "aws_launch_template" "router" {
   # so neither source/dest check changes nor VPC routes to 100.64.0.0/10 are needed.
   user_data = base64encode(templatefile("${path.module}/user_data.sh.tftpl", {
     region        = data.aws_region.current.region
-    parameter     = local.enrollment.name
+    secret_id     = aws_secretsmanager_secret.enrollment.arn
     tag           = var.tailscale_tag
     routes        = join(",", local.routes)
     hostname      = each.value.hostname
@@ -269,7 +259,7 @@ resource "aws_autoscaling_group" "router" {
     }
   }
 
-  depends_on = [aws_iam_role_policy.router, aws_iam_role_policy_attachment.ssm, aws_route53_record.managed_headscale]
+  depends_on = [aws_iam_role_policy.router, aws_secretsmanager_secret_version.oauth_secret, aws_route53_record.managed_headscale]
 }
 
 ##########################################################################

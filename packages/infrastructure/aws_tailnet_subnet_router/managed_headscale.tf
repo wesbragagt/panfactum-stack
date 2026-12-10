@@ -1,16 +1,3 @@
-locals {
-  managed_enrollment_name = "/${var.name}/headscale-router-enrollment"
-  managed_enrollment_arn  = var.headscale == null ? null : "arn:${data.aws_partition.headscale[0].partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.headscale[0].account_id}:parameter${local.managed_enrollment_name}"
-}
-
-data "aws_partition" "headscale" {
-  count = var.headscale == null ? 0 : 1
-}
-
-data "aws_caller_identity" "headscale" {
-  count = var.headscale == null ? 0 : 1
-}
-
 data "aws_route53_zone" "managed_headscale" {
   count        = var.headscale == null ? 0 : 1
   zone_id      = var.headscale.zone_id
@@ -74,12 +61,6 @@ resource "aws_iam_role" "headscale" {
   tags               = data.pf_aws_tags.tags.tags
 }
 
-resource "aws_iam_role_policy_attachment" "headscale_ssm" {
-  count      = var.headscale == null ? 0 : 1
-  role       = aws_iam_role.headscale[0].name
-  policy_arn = "arn:${data.aws_partition.headscale[0].partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
-}
-
 resource "aws_iam_role_policy" "headscale_enrollment" {
   count = var.headscale == null ? 0 : 1
   role  = aws_iam_role.headscale[0].id
@@ -88,13 +69,8 @@ resource "aws_iam_role_policy" "headscale_enrollment" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["ssm:PutParameter"]
-        Resource = local.managed_enrollment_arn
-      },
-      {
-        Effect      = "Deny"
-        Action      = ["ssm:GetParameter", "ssm:GetParameters"]
-        NotResource = local.managed_enrollment_arn
+        Action   = ["secretsmanager:PutSecretValue"]
+        Resource = aws_secretsmanager_secret.enrollment.arn
       }
     ]
   })
@@ -118,7 +94,7 @@ resource "aws_ebs_volume" "headscale" {
 
 resource "aws_instance" "headscale" {
   count                       = var.headscale == null ? 0 : 1
-  ami                         = data.aws_ssm_parameter.ami.insecure_value
+  ami                         = data.aws_ami.al2023.id
   instance_type               = "t4g.micro"
   subnet_id                   = data.aws_subnet.router[var.subnets[0]].id
   associate_public_ip_address = true
@@ -139,7 +115,7 @@ resource "aws_instance" "headscale" {
   user_data = templatefile("${path.module}/headscale.sh.tftpl", {
     region    = data.aws_region.current.region
     volume_id = replace(aws_ebs_volume.headscale[0].id, "-", "")
-    parameter = local.managed_enrollment_name
+    secret_id = aws_secretsmanager_secret.enrollment.arn
     config = jsonencode({
       server_url                        = local.headscale_url
       listen_addr                       = "0.0.0.0:443"
@@ -182,7 +158,6 @@ resource "aws_instance" "headscale" {
 
   tags = merge(data.pf_aws_tags.tags.tags, { Name = "${var.name}-headscale" })
   depends_on = [
-    aws_iam_role_policy_attachment.headscale_ssm,
     aws_iam_role_policy.headscale_enrollment,
     aws_route53_record.managed_headscale
   ]

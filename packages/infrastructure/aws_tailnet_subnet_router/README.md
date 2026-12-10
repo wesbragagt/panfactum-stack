@@ -2,7 +2,7 @@
 
 The homelab caller runs one `t4g.nano` in PUBLIC_A in us-east-2a. It advertises PRIVATE_A, PRIVATE_B and PRIVATE_C and the VPC resolver. The Talos-2 Kubernetes API uses an internal NLB in us-east-2b. The live Talos controller is also in us-east-2b. The router can forward to other VPC AZs, but its instance and AZ are single points of failure for VPN access. The Headscale router is the recovery path when the hosted router fails.
 
-The router uses hosted Tailscale, default source NAT, an encrypted 8 GiB root volume, IMDSv2 and SSM. The current caller selects `tag:subnet-router`. The module also supports two routers when `ha_enabled` is set, but this caller uses `ha_enabled = false`.
+The router uses hosted Tailscale, default source NAT, an encrypted 8 GiB root volume and IMDSv2. The current caller selects `tag:subnet-router`. The module also supports two routers when `ha_enabled` is set, but this caller uses `ha_enabled = false`.
 
 ## Provision Headscale
 
@@ -19,9 +19,9 @@ Use the existing public hosted zone and a public first subnet with an Internet G
 
 The Headscale server uses a dedicated t4g.micro instance. Set `ha_enabled = true` and provide subnets in two distinct AZs to run two subnet routers. Headscale 0.28.0 may take up to 16 minutes to detect an offline router. The single Headscale server and its EBS volume remain in one AZ. Restoring service after an AZ outage requires recovery in another AZ from an EBS snapshot. [Headscale route failover](https://headscale.net/0.28.0/ref/routes/)
 
-The server configures split DNS and automatically approves the advertised routes for `tag:subnet-router`. An enrolled user can reach the advertised CIDRs. Use private API authentication as usual. The Headscale service publishes a short-lived tagged key to `/<name>/headscale-router-enrollment` in SSM and renews it daily. The module keeps the key out of OpenTofu state and instance user data. After destroying a managed deployment, the operator can delete this runtime-created parameter once its routers are gone.
+The server configures split DNS and automatically approves the advertised routes for `tag:subnet-router`. An enrolled user can reach the advertised CIDRs. Use private API authentication as usual. The module creates the Secrets Manager secret `<name>/headscale-router-enrollment`. The Headscale service writes a short-lived tagged key to it and renews it daily. Its IAM role may only write that secret, and routers may only read it. The key stays out of OpenTofu state and instance user data. Destroying the deployment deletes the secret without a recovery window.
 
-Open an SSM session to `managed_headscale.instance_id` for administration. Run `sudo /usr/local/bin/headscale --config /etc/headscale/config.json nodes list-routes` to check advertised and approved routes. Create a Headscale user and a separate single-use key for an operator's workstation. Connect with the `managed_headscale.login_server` URL and verify the private DNS and APIs. [Headscale client registration](https://headscale.net/0.28.0/usage/getting-started/)
+The server and routers have no shell access path. Check enrolled routers and approved routes from a client on the tailnet with `tailscale status`. To recover a failed host, replace its instance; the server keeps its state on the data volume. Create a Headscale user and a separate single-use key for an operator's workstation. Connect with the `managed_headscale.login_server` URL and verify the private DNS and APIs. [Headscale client registration](https://headscale.net/0.28.0/usage/getting-started/)
 
 For the homelab Headscale server, the project's Linux client uses a separate
 network namespace and preserves the host's existing Tailscale profile. See
@@ -31,8 +31,8 @@ for enrollment, the Terragrunt include, and the first-apply boundary.
 ## Hosted Tailscale prerequisites
 
 - Use an already enrolled Tailscale client on the intended tailnet. Confirm the hosted plan permits the required subnet routing and policy features. Subscription cost was not verified.
-- The SOPS-encrypted caller secret has an OAuth client with `auth_keys` and `dns` write scopes and the router tag selected. The router exchanges it for an ephemeral, preauthorized key on first boot. The applying Tailscale provider also uses this credential for split DNS.
-- Use the `homelab-superuser` AWS profile with access to the Terraform backend, VPC, router, Talos caller and SSM. Verify the credential independently before an outage. The profile used during qualification authenticated with an IAM access key.
+- The SOPS-encrypted caller secret has an OAuth client with `auth_keys` and `dns` write scopes and the router tag selected. The module stores it in the Secrets Manager secret `<name>/tailscale-oauth-client-secret`, encrypted with the AWS managed key `aws/secretsmanager`. The router reads it at boot and exchanges it for an ephemeral, preauthorized key. The applying Tailscale provider also uses this credential for split DNS.
+- Use the `homelab-superuser` AWS profile with access to the Terraform backend, VPC, router, Talos caller and Secrets Manager. Verify the credential independently before an outage. The profile used during qualification authenticated with an IAM access key.
 - The caller uses the shared VPC and PUBLIC_A. It advertises `10.0.64.0/18`, `10.0.128.0/18`, `10.0.192.0/18` and resolver `10.0.0.2/32`. Check these against live VPC outputs when rebuilding. Pod and service CIDRs are not advertised.
 - Tailscale controls network access. Kubernetes and Talos still require their existing CA and client certificates. Cold credential retrieval needs AWS identity and protected state access. State and saved plans contain the OAuth secret and must be protected.
 
@@ -146,16 +146,15 @@ direnv exec . aws ec2 describe-instances --profile homelab-superuser --region us
   --query 'Reservations[].Instances[].InstanceId' --output text
 ```
 
-In the next commands, replace `i-...` with that ID. The EC2 system and instance checks should be `ok`. SSM should report `Online`.
+In the next commands, replace `i-...` with that ID. The EC2 system and instance checks should be `ok`. Routers have no shell access path, so read boot output from the EC2 console.
 
 ```sh
 router_id=i-...
 direnv exec . aws ec2 describe-instance-status --profile homelab-superuser --region us-east-2 --instance-ids "$router_id"
-direnv exec . aws ssm describe-instance-information --profile homelab-superuser --region us-east-2 --filters "Key=InstanceIds,Values=$router_id" --query 'InstanceInformationList[].PingStatus'
-direnv exec . aws ssm start-session --profile homelab-superuser --region us-east-2 --target "$router_id"
+direnv exec . aws ec2 get-console-output --latest --profile homelab-superuser --region us-east-2 --instance-id "$router_id" --query Output --output text | tail -n 50
 ```
 
-In the SSM session, check `cloud-init status --wait`, `systemctl is-enabled tailscaled`, `systemctl is-active tailscaled`, `tailscale version` and `sysctl net.ipv4.ip_forward`. Check the Tailscale Machines page for the hostname, tag and the four approved routes. Do not repair first boot with a manual `tailscale up` when qualifying enrollment.
+Check the Tailscale Machines page for the hostname, tag and the four approved routes. Do not repair first boot with a manual `tailscale up` when qualifying enrollment.
 
 On 2026-11-24 the final launch template enrolled automatically. VPN DNS, authenticated Kubernetes and Talos, Helm, the Cilium read plan and two existing peers passed. Both APIs rejected credential-free requests. With local route acceptance disabled, the VPN path failed and explicit SSM Kubernetes and Talos recovery passed. Cluster health had 88 PASS, 5 WARN, 0 FAIL and 7 SKIP both before and after. The protected per-check evidence is in `/tmp/homelab-tailscale-resume.0ByhRj`, and the qualification record is `.specs/aws-tailscale-subnet-router/existing-client-qualification.md`. Temporary and ignored paths may not persist on another workstation.
 
@@ -163,7 +162,7 @@ The approved 2026-11-24 reboot preserved the router's Tailscale identity. The AS
 
 Network denial and revocation remain pending. The tested router-tagged identity could reach both API ports. Confirm a test identity's effective grants before using it for either check.
 
-For a router outage, use the other router. SSM cluster recovery was removed on 2026-11-27. Check the context and credentials if recovery fails. If VPN fails, inspect route acceptance, the route to the resolver, the split DNS suffix, route approval and the router's SSM/cloud-init status. If a new router fails enrollment, verify the OAuth credential and tag scope in the Tailscale console. Revoked or invalid credentials must be replaced in the SOPS caller secret and applied through a reviewed plan.
+For a router outage, use the other router. SSM cluster recovery was removed on 2026-11-27. Check the context and credentials if recovery fails. If VPN fails, inspect route acceptance, the route to the resolver, the split DNS suffix, route approval and the router's console output. If a new router fails enrollment, verify the OAuth credential and tag scope in the Tailscale console. Revoked or invalid credentials must be replaced in the SOPS caller secret and applied through a reviewed plan.
 
 To roll back this workstation to its captured setting when route acceptance was originally false:
 
@@ -174,7 +173,7 @@ direnv exec . tailnet exec kubectl --context homelab-talos-2 get --raw=/readyz
 
 Restore any captured DNS preference only if it was changed, using `tailscale set --accept-dns=<true|false>`. Verify the previously reachable mesh peers. To revoke a user or device, remove only its relevant policy membership or grant, then test denial and unrelated mesh access. This is independent of router OAuth rotation. Remove only DNS or policy entries that were added for this access, after reviewing their current ownership.
 
-For secret rotation, update the encrypted caller secret, review and apply its SSM parameter plan, then validate a fresh isolated boot or confirmed replacement before revoking the old OAuth credential. The launch template ignores new AMIs and changes reach replacement instances. Production termination and cleanup of stale ephemeral nodes require confirmation.
+For secret rotation, update the encrypted caller secret, review and apply its Secrets Manager secret plan, then validate a fresh isolated boot or confirmed replacement before revoking the old OAuth credential. The launch template ignores new AMIs and changes reach replacement instances. Production termination and cleanup of stale ephemeral nodes require confirmation.
 
 Before a planned drill, verify API access through both routers and get explicit confirmation for the disruption and any termination. With the discovered `router_id`, this reboots the same instance:
 
@@ -182,7 +181,7 @@ Before a planned drill, verify API access through both routers and get explicit 
 direnv exec . aws ec2 reboot-instances --profile homelab-superuser --region us-east-2 --instance-ids "$router_id"
 ```
 
-Compare `cat /proc/sys/kernel/random/boot_id` and `tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"]["ID"])'` in SSM before and after the reboot. The boot ID should change, the Tailscale identity should stay the same, and VPN should recover. To replace a router after confirmation, keep the ASG's desired capacity:
+Compare the router's Tailscale node ID in `tailscale status --json` on the workstation before and after the reboot. The Tailscale identity should stay the same, and VPN should recover. To replace a router after confirmation, keep the ASG's desired capacity:
 
 ```sh
 direnv exec . aws autoscaling terminate-instance-in-auto-scaling-group --profile homelab-superuser --region us-east-2 --instance-id "$router_id" --no-should-decrement-desired-capacity

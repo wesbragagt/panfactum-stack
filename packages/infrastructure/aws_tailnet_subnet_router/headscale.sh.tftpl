@@ -68,9 +68,9 @@ import sys
 key = json.load(sys.stdin)["key"]
 if not key:
     sys.exit("Headscale returned an empty enrollment key")
-json.dump({"Name": sys.argv[1], "Type": "SecureString", "Overwrite": True, "Value": key}, sys.stdout)
-' '${parameter}' > "$request"
-aws ssm put-parameter --region '${region}' --cli-input-json "file://$request" >/dev/null
+json.dump({"SecretId": sys.argv[1], "SecretString": key}, sys.stdout)
+' '${secret_id}' > "$request"
+aws secretsmanager put-secret-value --region '${region}' --cli-input-json "file://$request" >/dev/null
 SCRIPT
 chmod 0700 /usr/local/sbin/headscale-enrollment
 

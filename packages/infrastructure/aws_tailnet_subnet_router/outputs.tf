@@ -19,7 +19,7 @@ output "split_dns_nameservers" {
 }
 
 output "managed_headscale" {
-  description = "Managed Headscale login URL and EC2 instance ID for Systems Manager access."
+  description = "Managed Headscale login URL and EC2 instance ID."
   value = var.headscale == null ? null : {
     login_server = local.headscale_url
     instance_id  = aws_instance.headscale[0].id
