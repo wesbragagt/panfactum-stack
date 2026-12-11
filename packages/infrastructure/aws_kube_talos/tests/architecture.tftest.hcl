@@ -35,7 +35,12 @@ mock_provider "external" {
   }
 }
 mock_provider "pf" {}
-mock_provider "tls" {}
+mock_provider "tls" {
+  # NOTE: The admin_certificate_expiry check passes validity_end_time to timecmp, which rejects the provider's random mock string.
+  mock_resource "tls_locally_signed_cert" {
+    defaults = { validity_end_time = "2099-01-01T00:00:00Z" }
+  }
+}
 
 override_resource {
   target = talos_image_factory_schematic.this
