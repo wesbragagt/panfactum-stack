@@ -19,11 +19,11 @@ locals {
     }),
     # NOTE: KubeTalosAPIAccessConfig is an unnamed document, which may appear only once, so every
     # Talos API consumer shares it. Any listed namespace may request any listed role, so enabling
-    # etcd_defrag lets every listed namespace request os:operator.
+    # etcd_defrag_enabled lets every listed namespace, including etcd-backup, request os:operator.
     yamlencode({
       apiVersion                  = "v1alpha1", kind = "KubeTalosAPIAccessConfig"
-      allowedRoles                = concat(["os:etcd:backup", "os:reader"], local.etcd_defrag_enabled ? ["os:operator"] : [])
-      allowedKubernetesNamespaces = concat([local.backup_namespace, local.operator_access_namespace], local.etcd_defrag_enabled ? [local.etcd_defrag_namespace] : [])
+      allowedRoles                = concat(["os:etcd:backup", "os:reader"], var.etcd_defrag_enabled ? ["os:operator"] : [])
+      allowedKubernetesNamespaces = [local.backup_namespace, local.operator_access_namespace]
     })
   ]
 }

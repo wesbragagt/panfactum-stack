@@ -192,22 +192,14 @@ variable "etcd_backup_schedule" {
   default     = "0 * * * *"
 }
 
-variable "etcd_defrag" {
-  description = "Run a CronJob that defragments a controller's etcd member only when its database exceeds 50% of the 2 GiB quota and less than 50% of it is in use. null disables it and its os:operator Talos access. Defaults: schedule \"0 4 * * *\", time_zone \"Etc/UTC\"."
-  type = object({
-    schedule  = optional(string, "0 4 * * *")
-    time_zone = optional(string, "Etc/UTC")
-  })
-  default = null
+variable "etcd_defrag_enabled" {
+  description = "Defragment a controller's etcd member in the etcd-backup Job after each successful snapshot, only when its database exceeds 50% of the 2 GiB quota and less than 50% of it is in use. Enabling it grants the os:operator Talos role."
+  type        = bool
+  default     = false
 
   validation {
-    condition     = var.etcd_defrag == null || trimspace(var.etcd_defrag.schedule) != ""
-    error_message = "etcd_defrag.schedule must not be empty."
-  }
-
-  validation {
-    condition     = var.etcd_defrag == null || alltrue([for node in var.control_plane : node.private_ip != null])
-    error_message = "etcd_defrag needs a fixed private_ip on every control_plane entry; talosctl must name each controller."
+    condition     = !var.etcd_defrag_enabled || alltrue([for node in var.control_plane : node.private_ip != null])
+    error_message = "etcd_defrag_enabled needs a fixed private_ip on every control_plane entry; talosctl must name each controller."
   }
 }
 

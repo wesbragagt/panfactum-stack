@@ -302,28 +302,34 @@ reconciliation.
 
 ### Conditional etcd defrag
 
-Set `etcd_defrag` to run a daily CronJob in the `etcd-defrag` namespace. For each
-controller it reads `talosctl etcd status` and defragments only when the database
-is over 50% of the 2 GiB quota and less than 50% of it is live data. Otherwise it
-logs the numbers and exits. A defrag blocks reads and writes on that member, so
-with one controller the Kubernetes API pauses while it runs. Every
-`control_plane` entry needs a fixed `private_ip`, because talosctl must name each
-node. The job's Talos token has `os:operator`, the narrowest role that allows
-`EtcdDefragment`; that role also allows reboot and shutdown.
+Set `etcd_defrag_enabled = true` to defragment etcd as the second step of each
+hourly `etcd-backup` Job. The `backup` init container runs first. The `defrag`
+container starts only after the snapshot uploaded. For each controller it reads
+`talosctl etcd status` and defragments only when the database is over 50% of the
+2 GiB quota and less than 50% of it is live data. Otherwise it logs the numbers
+and exits. A defrag blocks reads and writes on that member, so with one
+controller the Kubernetes API pauses while it runs. Every `control_plane` entry
+needs a fixed `private_ip`, because talosctl must name each node. Each container
+mounts its own Talos ServiceAccount Secret. The defrag token (`etcd-defrag-talos`)
+has `os:operator`, the narrowest role that allows `EtcdDefragment`; that role also
+allows reboot and shutdown. The backup token keeps only `os:etcd:backup`.
+
+The pre-join snapshot gate builds a Job from the CronJob with only the backup
+step, so it never defragments.
 
 Inline manifests are create-only, so after changing the CronJob on an existing
 cluster, server-side apply the rendered object from Talos:
 
 ```sh
 talosctl -n "$controller" get manifests -o json \
-  | jq -c '.spec[]? | select(.kind=="CronJob" and .metadata.name=="etcd-defrag")' \
+  | jq -c '.spec[]? | select(.kind=="CronJob" and .metadata.name=="etcd-backup")' \
   | kubectl --context "$cluster" apply --server-side --field-manager talos -f -
 ```
 
 The CronJob and its `jobTemplate` carry `reloader.stakater.com/auto: "false"`.
 Stakater Reloader with `--auto-reload-all` otherwise recreates Jobs each time the
 Talos ServiceAccount Secret rotates, which keeps failed Jobs alive and races the
-Job controller. The same annotations apply to the etcd backup CronJob.
+Job controller.
 
 To test the decision without defragmenting, create a Job from the CronJob JSON
 with `DRY_RUN=true`. Build it with jq, not `kubectl create job --from`: older
@@ -341,7 +347,8 @@ If a scheduled Job exists but the Pod has no assigned node, describe the Pod
 and inspect its scheduling events. With zero workers, verify the scheduled Pod
 runs on the controller and the Job reaches `Complete`. The default schedule is
 hourly. To test immediately after Cilium comes up, create a manual Job from
-`cronjob/etcd-backup`.
+`cronjob/etcd-backup`. With defrag enabled, build it with jq as above so the
+image volume survives.
 
 For either check, confirm that a new, nonempty `<cluster>-<timestamp>.snap`
 object appears under `etcd/<cluster>/` in the bucket from the

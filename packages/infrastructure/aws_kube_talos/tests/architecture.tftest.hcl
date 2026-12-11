@@ -524,25 +524,68 @@ run "talos_api_access_scope" {
   }
 }
 
-run "etcd_defrag_grants_operator_role_only_when_enabled" {
+run "etcd_defrag_runs_after_backup_with_operator_role_only_when_enabled" {
   command = plan
-  variables { etcd_defrag = {} }
+  variables { etcd_defrag_enabled = true }
 
   assert {
     condition = [
       for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
-      [contains(p.allowedRoles, "os:operator"), contains(p.allowedKubernetesNamespaces, "etcd-defrag")] if try(p.kind, "") == "KubeTalosAPIAccessConfig"
-    ] == [[true, true]]
-    error_message = "Enabling etcd_defrag must allow os:operator and the etcd-defrag namespace."
+      contains(p.allowedRoles, "os:operator") if try(p.kind, "") == "KubeTalosAPIAccessConfig"
+    ] == [true]
+    error_message = "Enabling etcd_defrag_enabled must allow os:operator."
   }
   assert {
     condition = [
       for m in flatten([
         for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
         [for i in try(p.cluster.inlineManifests, []) : yamldecode(i.contents)]
-      ]) : m.spec.roles if m.kind == "ServiceAccount" && m.metadata.namespace == "etcd-defrag"
+        ]) : [
+        [for c in m.spec.jobTemplate.spec.template.spec.initContainers : c.name],
+        [for c in m.spec.jobTemplate.spec.template.spec.containers : c.name],
+      ] if m.kind == "CronJob" && m.metadata.name == "etcd-backup"
+    ] == [[["backup"], ["defrag"]]]
+    error_message = "The etcd-backup Job must run backup as an init container and defrag as the main container."
+  }
+  assert {
+    condition = [
+      for m in flatten([
+        for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
+        [for i in try(p.cluster.inlineManifests, []) : yamldecode(i.contents)]
+        ]) : [
+        for c in concat(m.spec.jobTemplate.spec.template.spec.initContainers, m.spec.jobTemplate.spec.template.spec.containers) : [
+          for v in m.spec.jobTemplate.spec.template.spec.volumes : v.secret.secretName
+          if contains([for vm in c.volumeMounts : vm.name if vm.mountPath == "/var/run/secrets/talos.dev"], v.name)
+        ]
+      ] if m.kind == "CronJob" && m.metadata.name == "etcd-backup"
+    ] == [[["etcd-backup-talos"], ["etcd-defrag-talos"]]]
+    error_message = "Each etcd-backup step must mount only its own Talos ServiceAccount token."
+  }
+  assert {
+    condition = [
+      for m in flatten([
+        for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
+        [for i in try(p.cluster.inlineManifests, []) : yamldecode(i.contents)]
+      ]) : m.spec.roles if m.kind == "ServiceAccount" && m.metadata.name == "etcd-defrag-talos" && m.metadata.namespace == "etcd-backup"
     ] == [["os:operator"]]
-    error_message = "The etcd-defrag namespace must hold one ServiceAccount with only os:operator."
+    error_message = "The etcd-backup namespace must hold one etcd-defrag-talos ServiceAccount with only os:operator."
+  }
+}
+
+run "etcd_defrag_disabled_keeps_backup_only" {
+  command = plan
+
+  assert {
+    condition = [
+      for m in flatten([
+        for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
+        [for i in try(p.cluster.inlineManifests, []) : yamldecode(i.contents)]
+        ]) : [
+        contains(keys(m.spec.jobTemplate.spec.template.spec), "initContainers"),
+        [for c in m.spec.jobTemplate.spec.template.spec.containers : c.name],
+      ] if m.kind == "CronJob" && m.metadata.name == "etcd-backup"
+    ] == [[false, ["backup"]]]
+    error_message = "Without etcd_defrag_enabled the etcd-backup Job must run only the backup container."
   }
 }
 

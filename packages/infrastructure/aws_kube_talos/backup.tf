@@ -153,7 +153,55 @@ locals {
   backup_prefix    = "etcd/${var.cluster_name}"
   # Sidero maintains this image, so the module owns no backup code
   backup_image = "ghcr.io/siderolabs/talos-backup:v0.1.0@sha256:3635df0be0862d71bba7a34dca3e7f7c790887f5c5d0129002191c4c2d92dd15"
-  backup_manifests = [
+  backup_container = {
+    name    = "backup", image = local.backup_image, workingDir = "/tmp"
+    command = ["/talos-backup"]
+    envFrom = [{ secretRef = { name = "etcd-backup-aws" } }]
+    env = [
+      # The injected config targets the talos.default Service, which spans every controller
+      { name = "TALOSCONFIG", value = "/var/run/secrets/talos.dev/config" },
+      { name = "CLUSTER_NAME", value = var.cluster_name },
+      { name = "BUCKET", value = aws_s3_bucket.etcd_backup.id },
+      { name = "S3_PREFIX", value = local.backup_prefix },
+      { name = "AWS_REGION", value = data.aws_region.current.region },
+      { name = "AWS_EC2_METADATA_DISABLED", value = "true" },
+      # S3 encrypts with the backup KMS key by bucket default instead of age
+      { name = "DISABLE_ENCRYPTION", value = "true" },
+      { name = "HOME", value = "/tmp" }
+    ]
+    volumeMounts = [
+      { name = "talos", mountPath = "/var/run/secrets/talos.dev", readOnly = true },
+      { name = "tmp", mountPath = "/tmp" }
+    ]
+    securityContext = { allowPrivilegeEscalation = false, readOnlyRootFilesystem = true, capabilities = { drop = ["ALL"] } }
+    resources       = { requests = { cpu = "100m", memory = "128Mi", "ephemeral-storage" = "1Gi" }, limits = { memory = "512Mi", "ephemeral-storage" = "4Gi" } }
+  }
+  etcd_defrag_container = {
+    name = "defrag"
+    # NOTE: The official talosctl image is scratch-based and has no shell, so it is mounted as an image volume into busybox, which runs the script.
+    image   = "public.ecr.aws/docker/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+    command = ["sh", "-c", file("${path.module}/scripts/etcd_defrag.sh")]
+    env = [
+      { name = "TALOSCONFIG", value = "/var/run/secrets/talos.dev/config" },
+      { name = "PATH", value = "/opt/talosctl:/bin" },
+      { name = "HOME", value = "/tmp" },
+      # NOTE: talosctl etcd status reports DB size and in-use bytes but not the backend quota, which is the etcd default of 2 GiB.
+      { name = "CONTROLLER_IPS", value = join(" ", compact(var.control_plane[*].private_ip)) },
+      { name = "QUOTA_BYTES", value = "2147483648" },
+      { name = "MIN_DB_PERCENT", value = "50" },
+      # NOTE: Matches the etcdDatabaseHighFragmentationRatio alert threshold of the etcd mixin.
+      { name = "MAX_IN_USE_PERCENT", value = "50" },
+      { name = "DRY_RUN", value = "false" }
+    ]
+    volumeMounts = [
+      { name = "defrag-talos", mountPath = "/var/run/secrets/talos.dev", readOnly = true },
+      { name = "talosctl", mountPath = "/opt/talosctl", readOnly = true },
+      { name = "tmp", mountPath = "/tmp" }
+    ]
+    securityContext = { allowPrivilegeEscalation = false, readOnlyRootFilesystem = true, capabilities = { drop = ["ALL"] } }
+    resources       = { requests = { cpu = "50m", memory = "64Mi" }, limits = { memory = "256Mi" } }
+  }
+  backup_manifests = concat([
     {
       apiVersion = "v1", kind = "Namespace"
       metadata   = { name = local.backup_namespace, labels = { "pod-security.kubernetes.io/enforce" = "restricted" } }
@@ -184,10 +232,11 @@ locals {
         jobTemplate = {
           metadata = { annotations = { "reloader.stakater.com/auto" = "false" } }
           spec = {
-            backoffLimit = 2, activeDeadlineSeconds = 840, ttlSecondsAfterFinished = 86400
+            backoffLimit = 2, activeDeadlineSeconds = 1800, ttlSecondsAfterFinished = 86400
             template = {
               metadata = { labels = { app = "etcd-backup" } }
-              spec = {
+              # NOTE: yamlencode renders null as a key, so initContainers is merged in only when defrag is enabled to keep the disabled manifest unchanged.
+              spec = merge({
                 restartPolicy = "Never", automountServiceAccountToken = false
                 affinity = {
                   nodeAffinity = {
@@ -204,40 +253,25 @@ locals {
                   { key = "controller", operator = "Equal", value = "true", effect = "NoSchedule" },
                 ]
                 securityContext = { runAsNonRoot = true, runAsUser = 1000, runAsGroup = 1000, fsGroup = 1000, seccompProfile = { type = "RuntimeDefault" } }
-                containers = [{
-                  name    = "backup", image = local.backup_image, workingDir = "/tmp"
-                  command = ["/talos-backup"]
-                  envFrom = [{ secretRef = { name = "etcd-backup-aws" } }]
-                  env = [
-                    # The injected config targets the talos.default Service, which spans every controller
-                    { name = "TALOSCONFIG", value = "/var/run/secrets/talos.dev/config" },
-                    { name = "CLUSTER_NAME", value = var.cluster_name },
-                    { name = "BUCKET", value = aws_s3_bucket.etcd_backup.id },
-                    { name = "S3_PREFIX", value = local.backup_prefix },
-                    { name = "AWS_REGION", value = data.aws_region.current.region },
-                    { name = "AWS_EC2_METADATA_DISABLED", value = "true" },
-                    # S3 encrypts with the backup KMS key by bucket default instead of age
-                    { name = "DISABLE_ENCRYPTION", value = "true" },
-                    { name = "HOME", value = "/tmp" }
-                  ]
-                  volumeMounts = [
-                    { name = "talos", mountPath = "/var/run/secrets/talos.dev", readOnly = true },
-                    { name = "tmp", mountPath = "/tmp" }
-                  ]
-                  securityContext = { allowPrivilegeEscalation = false, readOnlyRootFilesystem = true, capabilities = { drop = ["ALL"] } }
-                  resources       = { requests = { cpu = "100m", memory = "128Mi", "ephemeral-storage" = "1Gi" }, limits = { memory = "512Mi", "ephemeral-storage" = "4Gi" } }
-                }]
-                volumes = [
+                containers      = concat([for c in [local.etcd_defrag_container] : c if var.etcd_defrag_enabled], [for c in [local.backup_container] : c if !var.etcd_defrag_enabled])
+                volumes = concat([
                   { name = "tmp", emptyDir = { sizeLimit = "3Gi" } },
                   { name = "talos", secret = { secretName = "etcd-backup-talos" } }
-                ]
-              }
+                  ], [for v in [
+                    { name = "defrag-talos", secret = { secretName = "etcd-defrag-talos" } },
+                    { name = "talosctl", image = { reference = "ghcr.io/siderolabs/talosctl:${var.talos_version}", pullPolicy = "IfNotPresent" } }
+                ] : v if var.etcd_defrag_enabled])
+              }, { for k, v in { initContainers = [local.backup_container] } : k => v if var.etcd_defrag_enabled })
             }
           }
         }
       }
     }
-  ]
+    ], [for manifest in [{
+      apiVersion = "talos.dev/v1alpha1", kind = "ServiceAccount"
+      metadata   = { name = "etcd-defrag-talos", namespace = local.backup_namespace }
+      spec       = { roles = ["os:operator"] }
+  }] : manifest if var.etcd_defrag_enabled])
   backup_config_patches = [
     yamlencode({
       cluster = {
@@ -288,7 +322,12 @@ resource "terraform_data" "pre_membership_snapshot" {
       set -euo pipefail
       # The kubeconfig context is named after the cluster; never fall back to another current-context.
       job="etcd-pre-join-$(date +%s)"
-      kubectl --context "$CONTEXT" -n "$NAMESPACE" create job --from=cronjob/etcd-backup "$job"
+      # Only the backup step runs: the defrag would target the not-yet-created controller, and kubectl create job --from drops image volumes.
+      kubectl --context "$CONTEXT" -n "$NAMESPACE" get cronjob etcd-backup -o json \
+        | jq --arg job "$job" '.spec.jobTemplate as $t
+          | ($t.spec.template.spec | if has("initContainers") then .containers = .initContainers | del(.initContainers) else . end) as $pod
+          | {apiVersion: "batch/v1", kind: "Job", metadata: {name: $job, annotations: $t.metadata.annotations}, spec: ($t.spec | .template.spec = $pod)}' \
+        | kubectl --context "$CONTEXT" -n "$NAMESPACE" create -f -
       if ! kubectl --context "$CONTEXT" -n "$NAMESPACE" wait --for=condition=complete --timeout="$TIMEOUT" "job/$job"; then
         echo "etcd snapshot job $NAMESPACE/$job failed or timed out; no controllers were added" >&2
         exit 1
