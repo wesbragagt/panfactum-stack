@@ -41,6 +41,7 @@ output "iam_login" {
   value = {
     issuer         = data.aws_iam_outbound_web_identity_federation.iam_login.issuer_identifier
     audience       = var.cluster_name
+    pki_audience   = "${var.cluster_name}/talos-pki"
     region         = data.aws_region.current.region
     role_arns      = { for role, set in local.iam_login_roles : role => try(sort(tolist(set.arns))[0], null) }
     principal_arns = sort(concat([local.iam_login_root_arn], [for pair in local.iam_login_extra_principals : pair.arn]))
@@ -102,9 +103,9 @@ output "etcd_backup_kms_key_arn" {
   value       = aws_kms_key.etcd_backup.arn
 }
 
-output "etcd_backup_cronjob_manifest" {
+output "etcd_ops_cronjob_manifest" {
   description = "CronJob YAML for Kubernetes-stage reconciliation after bootstrap. Contains Secret references, not credential values."
-  value       = yamlencode(one([for manifest in local.backup_manifests : manifest if manifest.kind == "CronJob"]))
+  value       = yamlencode(one([for manifest in local.etcd_ops_manifests : manifest if manifest.kind == "CronJob"]))
 }
 
 locals {

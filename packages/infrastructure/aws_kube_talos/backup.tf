@@ -149,14 +149,14 @@ resource "aws_iam_access_key" "etcd_backup" {
 }
 
 locals {
-  backup_namespace = "etcd-backup"
-  backup_prefix    = "etcd/${var.cluster_name}"
+  etcd_ops_namespace = "kube-system"
+  backup_prefix      = "etcd/${var.cluster_name}"
   # Sidero maintains this image, so the module owns no backup code
   backup_image = "ghcr.io/siderolabs/talos-backup:v0.1.0@sha256:3635df0be0862d71bba7a34dca3e7f7c790887f5c5d0129002191c4c2d92dd15"
   backup_container = {
     name    = "backup", image = local.backup_image, workingDir = "/tmp"
     command = ["/talos-backup"]
-    envFrom = [{ secretRef = { name = "etcd-backup-aws" } }]
+    envFrom = [{ secretRef = { name = "etcd-ops-aws" } }]
     env = [
       # The injected config targets the talos.default Service, which spans every controller
       { name = "TALOSCONFIG", value = "/var/run/secrets/talos.dev/config" },
@@ -170,7 +170,7 @@ locals {
       { name = "HOME", value = "/tmp" }
     ]
     volumeMounts = [
-      { name = "talos", mountPath = "/var/run/secrets/talos.dev", readOnly = true },
+      { name = "backup-talos", mountPath = "/var/run/secrets/talos.dev", readOnly = true },
       { name = "tmp", mountPath = "/tmp" }
     ]
     securityContext = { allowPrivilegeEscalation = false, readOnlyRootFilesystem = true, capabilities = { drop = ["ALL"] } }
@@ -185,8 +185,9 @@ locals {
       { name = "TALOSCONFIG", value = "/var/run/secrets/talos.dev/config" },
       { name = "PATH", value = "/opt/talosctl:/bin" },
       { name = "HOME", value = "/tmp" },
+      # NOTE: The IPs come from the instances, so callers need no fixed private_ip. Inline manifests are create-only, so re-apply the live CronJob after adding controllers.
+      { name = "CONTROLLER_IPS", value = join(" ", aws_instance.control_plane[*].private_ip) },
       # NOTE: talosctl etcd status reports DB size and in-use bytes but not the backend quota, which is the etcd default of 2 GiB.
-      { name = "CONTROLLER_IPS", value = join(" ", compact(var.control_plane[*].private_ip)) },
       { name = "QUOTA_BYTES", value = "2147483648" },
       { name = "MIN_DB_PERCENT", value = "50" },
       # NOTE: Matches the etcdDatabaseHighFragmentationRatio alert threshold of the etcd mixin.
@@ -201,14 +202,10 @@ locals {
     securityContext = { allowPrivilegeEscalation = false, readOnlyRootFilesystem = true, capabilities = { drop = ["ALL"] } }
     resources       = { requests = { cpu = "50m", memory = "64Mi" }, limits = { memory = "256Mi" } }
   }
-  backup_manifests = concat([
-    {
-      apiVersion = "v1", kind = "Namespace"
-      metadata   = { name = local.backup_namespace, labels = { "pod-security.kubernetes.io/enforce" = "restricted" } }
-    },
+  etcd_ops_manifests = [
     {
       apiVersion = "v1", kind = "Secret", type = "Opaque"
-      metadata   = { name = "etcd-backup-aws", namespace = local.backup_namespace }
+      metadata   = { name = "etcd-ops-aws", namespace = local.etcd_ops_namespace }
       stringData = {
         AWS_ACCESS_KEY_ID     = aws_iam_access_key.etcd_backup.id
         AWS_SECRET_ACCESS_KEY = aws_iam_access_key.etcd_backup.secret
@@ -216,14 +213,19 @@ locals {
     },
     {
       apiVersion = "talos.dev/v1alpha1", kind = "ServiceAccount"
-      metadata   = { name = "etcd-backup-talos", namespace = local.backup_namespace }
+      metadata   = { name = "etcd-ops-backup", namespace = local.etcd_ops_namespace }
       spec       = { roles = ["os:etcd:backup"] }
+    },
+    {
+      apiVersion = "talos.dev/v1alpha1", kind = "ServiceAccount"
+      metadata   = { name = "etcd-ops-defrag", namespace = local.etcd_ops_namespace }
+      spec       = { roles = ["os:operator"] }
     },
     {
       apiVersion = "batch/v1", kind = "CronJob"
       # NOTE: Reloader runs with --auto-reload-all and recreates Jobs when the Talos ServiceAccount Secret rotates, which races the Job controller. The jobTemplate copy covers the Jobs this CronJob creates.
       metadata = {
-        name        = "etcd-backup", namespace = local.backup_namespace
+        name        = "etcd-ops", namespace = local.etcd_ops_namespace
         annotations = { "reloader.stakater.com/auto" = "false" }
       }
       spec = {
@@ -234,9 +236,8 @@ locals {
           spec = {
             backoffLimit = 2, activeDeadlineSeconds = 1800, ttlSecondsAfterFinished = 86400
             template = {
-              metadata = { labels = { app = "etcd-backup" } }
-              # NOTE: yamlencode renders null as a key, so initContainers is merged in only when defrag is enabled to keep the disabled manifest unchanged.
-              spec = merge({
+              metadata = { labels = { app = "etcd-ops" } }
+              spec = {
                 restartPolicy = "Never", automountServiceAccountToken = false
                 affinity = {
                   nodeAffinity = {
@@ -253,30 +254,26 @@ locals {
                   { key = "controller", operator = "Equal", value = "true", effect = "NoSchedule" },
                 ]
                 securityContext = { runAsNonRoot = true, runAsUser = 1000, runAsGroup = 1000, fsGroup = 1000, seccompProfile = { type = "RuntimeDefault" } }
-                containers      = concat([for c in [local.etcd_defrag_container] : c if var.etcd_defrag_enabled], [for c in [local.backup_container] : c if !var.etcd_defrag_enabled])
-                volumes = concat([
+                initContainers  = [local.backup_container]
+                containers      = [local.etcd_defrag_container]
+                volumes = [
                   { name = "tmp", emptyDir = { sizeLimit = "3Gi" } },
-                  { name = "talos", secret = { secretName = "etcd-backup-talos" } }
-                  ], [for v in [
-                    { name = "defrag-talos", secret = { secretName = "etcd-defrag-talos" } },
-                    { name = "talosctl", image = { reference = "ghcr.io/siderolabs/talosctl:${var.talos_version}", pullPolicy = "IfNotPresent" } }
-                ] : v if var.etcd_defrag_enabled])
-              }, { for k, v in { initContainers = [local.backup_container] } : k => v if var.etcd_defrag_enabled })
+                  { name = "backup-talos", secret = { secretName = "etcd-ops-backup" } },
+                  { name = "defrag-talos", secret = { secretName = "etcd-ops-defrag" } },
+                  { name = "talosctl", image = { reference = "ghcr.io/siderolabs/talosctl:${var.talos_version}", pullPolicy = "IfNotPresent" } }
+                ]
+              }
             }
           }
         }
       }
     }
-    ], [for manifest in [{
-      apiVersion = "talos.dev/v1alpha1", kind = "ServiceAccount"
-      metadata   = { name = "etcd-defrag-talos", namespace = local.backup_namespace }
-      spec       = { roles = ["os:operator"] }
-  }] : manifest if var.etcd_defrag_enabled])
-  backup_config_patches = [
+  ]
+  etcd_ops_config_patches = [
     yamlencode({
       cluster = {
-        inlineManifests = [for index, manifest in local.backup_manifests : {
-          name     = "etcd-backup-${index}"
+        inlineManifests = [for index, manifest in local.etcd_ops_manifests : {
+          name     = "etcd-ops-${index}"
           contents = yamlencode(manifest)
         }]
       }
@@ -314,7 +311,7 @@ resource "terraform_data" "pre_membership_snapshot" {
     interpreter = ["bash", "-c"]
     environment = {
       KUBECONFIG = var.etcd_pre_membership_snapshot_kubeconfig
-      NAMESPACE  = local.backup_namespace
+      NAMESPACE  = local.etcd_ops_namespace
       CONTEXT    = var.cluster_name
       TIMEOUT    = "${var.etcd_pre_membership_snapshot_timeout_seconds}s"
     }
@@ -323,9 +320,9 @@ resource "terraform_data" "pre_membership_snapshot" {
       # The kubeconfig context is named after the cluster; never fall back to another current-context.
       job="etcd-pre-join-$(date +%s)"
       # Only the backup step runs: the defrag would target the not-yet-created controller, and kubectl create job --from drops image volumes.
-      kubectl --context "$CONTEXT" -n "$NAMESPACE" get cronjob etcd-backup -o json \
+      kubectl --context "$CONTEXT" -n "$NAMESPACE" get cronjob etcd-ops -o json \
         | jq --arg job "$job" '.spec.jobTemplate as $t
-          | ($t.spec.template.spec | if has("initContainers") then .containers = .initContainers | del(.initContainers) else . end) as $pod
+          | ($t.spec.template.spec | .containers = .initContainers | del(.initContainers)) as $pod
           | {apiVersion: "batch/v1", kind: "Job", metadata: {name: $job, annotations: $t.metadata.annotations}, spec: ($t.spec | .template.spec = $pod)}' \
         | kubectl --context "$CONTEXT" -n "$NAMESPACE" create -f -
       if ! kubectl --context "$CONTEXT" -n "$NAMESPACE" wait --for=condition=complete --timeout="$TIMEOUT" "job/$job"; then

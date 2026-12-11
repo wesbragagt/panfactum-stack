@@ -492,7 +492,7 @@ run "etcd_backup_tolerates_both_controller_modes" {
   assert {
     condition = toset([
       for toleration in one([
-        for manifest in local.backup_manifests : manifest if manifest.kind == "CronJob"
+        for manifest in local.etcd_ops_manifests : manifest if manifest.kind == "CronJob"
       ]).spec.jobTemplate.spec.template.spec.tolerations :
       "${toleration.key}:${toleration.operator}:${try(toleration.value, "")}:${toleration.effect}"
       ]) == toset([
@@ -510,8 +510,8 @@ run "talos_api_access_scope" {
     condition = [
       for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
       [toset(p.allowedRoles), toset(p.allowedKubernetesNamespaces)] if try(p.kind, "") == "KubeTalosAPIAccessConfig"
-    ] == [[toset(["os:etcd:backup", "os:reader"]), toset(["etcd-backup", "talos-operator-access"])]]
-    error_message = "Controllers must render one KubeTalosAPIAccessConfig limited to the backup and operator reader roles and namespaces."
+    ] == [[toset(["os:etcd:backup", "os:operator", "os:reader"]), toset(["kube-system", "talos-operator-access"])]]
+    error_message = "Controllers must render one KubeTalosAPIAccessConfig limited to the etcd-ops and operator reader roles and namespaces."
   }
   assert {
     condition = [
@@ -524,28 +524,21 @@ run "talos_api_access_scope" {
   }
 }
 
-run "etcd_defrag_runs_after_backup_with_operator_role_only_when_enabled" {
+run "etcd_ops_runs_backup_then_defrag_with_separate_tokens" {
   command = plan
-  variables { etcd_defrag_enabled = true }
 
-  assert {
-    condition = [
-      for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
-      contains(p.allowedRoles, "os:operator") if try(p.kind, "") == "KubeTalosAPIAccessConfig"
-    ] == [true]
-    error_message = "Enabling etcd_defrag_enabled must allow os:operator."
-  }
   assert {
     condition = [
       for m in flatten([
         for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
         [for i in try(p.cluster.inlineManifests, []) : yamldecode(i.contents)]
         ]) : [
+        m.metadata.namespace,
         [for c in m.spec.jobTemplate.spec.template.spec.initContainers : c.name],
         [for c in m.spec.jobTemplate.spec.template.spec.containers : c.name],
-      ] if m.kind == "CronJob" && m.metadata.name == "etcd-backup"
-    ] == [[["backup"], ["defrag"]]]
-    error_message = "The etcd-backup Job must run backup as an init container and defrag as the main container."
+      ] if m.kind == "CronJob" && m.metadata.name == "etcd-ops"
+    ] == [["kube-system", ["backup"], ["defrag"]]]
+    error_message = "The kube-system etcd-ops Job must run backup as an init container and defrag as the main container."
   }
   assert {
     condition = [
@@ -557,35 +550,30 @@ run "etcd_defrag_runs_after_backup_with_operator_role_only_when_enabled" {
           for v in m.spec.jobTemplate.spec.template.spec.volumes : v.secret.secretName
           if contains([for vm in c.volumeMounts : vm.name if vm.mountPath == "/var/run/secrets/talos.dev"], v.name)
         ]
-      ] if m.kind == "CronJob" && m.metadata.name == "etcd-backup"
-    ] == [[["etcd-backup-talos"], ["etcd-defrag-talos"]]]
-    error_message = "Each etcd-backup step must mount only its own Talos ServiceAccount token."
+      ] if m.kind == "CronJob" && m.metadata.name == "etcd-ops"
+    ] == [[["etcd-ops-backup"], ["etcd-ops-defrag"]]]
+    error_message = "Each etcd-ops step must mount only its own Talos ServiceAccount token."
   }
   assert {
-    condition = [
+    condition = join(" ", sort([
       for m in flatten([
         for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
         [for i in try(p.cluster.inlineManifests, []) : yamldecode(i.contents)]
-      ]) : m.spec.roles if m.kind == "ServiceAccount" && m.metadata.name == "etcd-defrag-talos" && m.metadata.namespace == "etcd-backup"
-    ] == [["os:operator"]]
-    error_message = "The etcd-backup namespace must hold one etcd-defrag-talos ServiceAccount with only os:operator."
+      ]) : "${m.metadata.name}=${join(",", m.spec.roles)}" if m.kind == "ServiceAccount" && startswith(m.metadata.name, "etcd-ops-")
+    ])) == "etcd-ops-backup=os:etcd:backup etcd-ops-defrag=os:operator"
+    error_message = "kube-system must hold etcd-ops-backup with only os:etcd:backup and etcd-ops-defrag with only os:operator."
   }
 }
 
-run "etcd_defrag_disabled_keeps_backup_only" {
+run "etcd_ops_stays_out_of_user_data" {
   command = plan
 
   assert {
-    condition = [
-      for m in flatten([
-        for p in [for c in data.talos_machine_configuration.control_plane_runtime.config_patches : try(yamldecode(c), {})] :
-        [for i in try(p.cluster.inlineManifests, []) : yamldecode(i.contents)]
-        ]) : [
-        contains(keys(m.spec.jobTemplate.spec.template.spec), "initContainers"),
-        [for c in m.spec.jobTemplate.spec.template.spec.containers : c.name],
-      ] if m.kind == "CronJob" && m.metadata.name == "etcd-backup"
-    ] == [[false, ["backup"]]]
-    error_message = "Without etcd_defrag_enabled the etcd-backup Job must run only the backup container."
+    condition = length([
+      for p in [for c in data.talos_machine_configuration.control_plane.config_patches : try(yamldecode(c), {})] :
+      p if length([for i in try(p.cluster.inlineManifests, []) : i if startswith(i.name, "etcd-ops-")]) > 0
+    ]) == 0
+    error_message = "The etcd-ops manifests need instance IPs, so they must not be in controller user data."
   }
 }
 

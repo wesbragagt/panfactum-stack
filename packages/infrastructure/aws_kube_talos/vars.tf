@@ -192,19 +192,8 @@ variable "etcd_backup_schedule" {
   default     = "0 * * * *"
 }
 
-variable "etcd_defrag_enabled" {
-  description = "Defragment a controller's etcd member in the etcd-backup Job after each successful snapshot, only when its database exceeds 50% of the 2 GiB quota and less than 50% of it is in use. Enabling it grants the os:operator Talos role."
-  type        = bool
-  default     = false
-
-  validation {
-    condition     = !var.etcd_defrag_enabled || alltrue([for node in var.control_plane : node.private_ip != null])
-    error_message = "etcd_defrag_enabled needs a fixed private_ip on every control_plane entry; talosctl must name each controller."
-  }
-}
-
 variable "etcd_pre_membership_snapshot_enabled" {
-  description = "Run the etcd-backup CronJob and wait for it before creating controllers that join an existing cluster."
+  description = "Run the etcd-ops backup step as a Job and wait for it before creating controllers that join an existing cluster."
   type        = bool
   default     = true
 }

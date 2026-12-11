@@ -460,7 +460,7 @@ data "talos_machine_configuration" "control_plane_runtime" {
   docs               = false
   examples           = false
   config_patches = concat(
-    local.control_plane_patches, local.backup_config_patches, local.talos_api_access_config_patches,
+    local.control_plane_patches, local.etcd_ops_config_patches, local.talos_api_access_config_patches,
     # NOTE: Runtime config only; user data is near the 16 KB EC2 limit. Talos applies acceptedCAs live without a reboot.
     # NOTE: Talos joins acceptedCAs and the os CA with no separator, so a PEM without a final newline breaks apid and trustd.
     length(var.accepted_client_cas) == 0 ? [] : [yamlencode({ machine = { acceptedCAs = [for pem in var.accepted_client_cas : { crt = base64encode("${trimspace(pem)}\n") }] } })],

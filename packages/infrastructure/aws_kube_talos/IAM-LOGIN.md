@@ -133,7 +133,7 @@ talosctl --talosconfig "$talosconfig" kubeconfig --merge=false "$admin_kubeconfi
 
 ## Talos reader certificate from Kubernetes
 
-The module grants read-only Talos API access through Kubernetes RBAC. The controller runtime config renders one `KubeTalosAPIAccessConfig` document, because Talos accepts an unnamed document only once. It allows the roles `os:etcd:backup` and `os:reader` in the namespaces `etcd-backup` and `talos-operator-access`. Any listed namespace may request any listed role.
+The module grants read-only Talos API access through Kubernetes RBAC. The controller runtime config renders one `KubeTalosAPIAccessConfig` document, because Talos accepts an unnamed document only once. It allows the roles `os:etcd:backup`, `os:operator` and `os:reader` in the namespaces `kube-system` and `talos-operator-access`. Any listed namespace may request any listed role.
 
 Inline manifests create the namespace `talos-operator-access` and the `talos.dev/v1alpha1` ServiceAccount `operator-reader` with `roles: [os:reader]`. Talos writes a talosconfig to the Secret `operator-reader` under the key `config`. Its certificate has the subject `O=os:reader`, is valid for 6h, and Talos renews it within 1h of expiry.
 
