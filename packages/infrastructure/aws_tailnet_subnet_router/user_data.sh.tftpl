@@ -23,47 +23,18 @@ trap 'rm -f "$auth_file"' EXIT
 
 # NOTE: The attached IAM policy can take time to propagate to a new instance.
 for ((attempt = 1; ; attempt++)); do
-  if secret="$(aws secretsmanager get-secret-value --region ${region} --secret-id '${secret_id}' --query SecretString --output text)"; then
+  if secret="$(aws kms decrypt --region ${region} --ciphertext-blob '${ciphertext}' --encryption-context ${context_args} --query Plaintext --output text | base64 -d)" && [[ -n "$secret" ]]; then
     break
   fi
-  ((attempt < ${managed ? 180 : 6})) || exit 1
+  ((attempt < 6)) || exit 1
   sleep 5
 done
 
-%{ if headscale_url == null ~}
 # NOTE: Ephemeral devices disappear from the tailnet after going offline.
 printf '%s?ephemeral=true&preauthorized=true\n' "$secret" > "$auth_file"
-%{ else ~}
-printf '%s\n' "$secret" > "$auth_file"
-%{ endif ~}
 unset secret
-%{ if headscale_url != null ~}
-# NOTE: Route 53 changes can take time to reach the instance resolver.
-for ((attempt = 1; ; attempt++)); do
-  if tailscale up \
-%{ else ~}
 tailscale up \
-%{ endif ~}
   --auth-key="file:$auth_file" \
-%{ if headscale_url == null ~}
   --advertise-tags=${tag} \
-%{ else ~}
-  --login-server='${headscale_url}' \
-  --timeout=30s \
-%{ endif ~}
   --advertise-routes=${routes} \
-  --hostname=${hostname}%{ if headscale_url != null }; then
-    break
-  fi
-  ((attempt < ${managed ? 60 : 12})) || exit 1
-%{ if managed ~}
-  # NOTE: The server may have replaced the key after this host first read it.
-  if secret="$(aws secretsmanager get-secret-value --region ${region} --secret-id '${secret_id}' --query SecretString --output text)"; then
-    printf '%s\n' "$secret" > "$auth_file"
-    unset secret
-  fi
-%{ endif ~}
-  sleep 10
-done
-%{ else }
-%{ endif ~}
+  --hostname=${hostname}

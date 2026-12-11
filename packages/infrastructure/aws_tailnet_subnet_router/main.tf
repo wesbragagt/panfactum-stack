@@ -22,8 +22,8 @@ locals {
   resolver = cidrhost(data.aws_vpc.vpc.cidr_block, 2)
   routes   = distinct(concat(var.advertised_routes, length(var.split_dns_domains) > 0 ? ["${local.resolver}/32"] : []))
 
-  hosted_tailscale = var.backend == "tailscale"
-  headscale_url    = var.headscale == null ? null : "https://${var.headscale.hostname}"
+  # Binds the ciphertext to this deployment so another router's key use cannot decrypt it
+  encryption_context = { router = var.name }
 
   routers = {
     for name in local.subnet_names : name => {
@@ -72,25 +72,19 @@ data "aws_ami" "al2023" {
 ##########################################################################
 
 # NOTE: Routers exchange the OAuth secret for a fresh key at boot, so replacements never hit key expiry.
-# NOTE: With Headscale, the server writes a renewed enrollment key to this secret at runtime, outside OpenTofu state.
-resource "aws_secretsmanager_secret" "enrollment" {
-  name                    = "${var.name}/${var.headscale == null ? "tailscale-oauth-client-secret" : "headscale-router-enrollment"}"
-  recovery_window_in_days = 0
+resource "aws_kms_key" "enrollment" {
+  description             = "Encrypts the Tailscale OAuth client secret for ${var.name}"
+  deletion_window_in_days = 7
+  enable_key_rotation     = true
   tags                    = data.pf_aws_tags.tags.tags
 }
 
-resource "aws_secretsmanager_secret_version" "oauth_secret" {
-  count = var.headscale == null ? 1 : 0
-
-  lifecycle {
-    precondition {
-      condition     = try(length(trimspace(var.tailscale_oauth_client_secret)) > 0, false)
-      error_message = "Set tailscale_oauth_client_secret when using hosted Tailscale."
-    }
-  }
-
-  secret_id     = aws_secretsmanager_secret.enrollment.id
-  secret_string = var.tailscale_oauth_client_secret
+# NOTE: The write-only plaintext keeps the secret out of state. The version hash makes a rotated secret re-encrypt.
+resource "aws_kms_ciphertext" "oauth_secret" {
+  key_id               = aws_kms_key.enrollment.key_id
+  context              = local.encryption_context
+  plaintext_wo         = var.tailscale_oauth_client_secret
+  plaintext_wo_version = sha256(var.tailscale_oauth_client_secret)
 }
 
 ##########################################################################
@@ -110,8 +104,17 @@ data "aws_iam_policy_document" "assume" {
 data "aws_iam_policy_document" "router" {
   statement {
     effect    = "Allow"
-    actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_secretsmanager_secret.enrollment.arn]
+    actions   = ["kms:Decrypt"]
+    resources = [aws_kms_key.enrollment.arn]
+
+    dynamic "condition" {
+      for_each = local.encryption_context
+      content {
+        test     = "StringEquals"
+        variable = "kms:EncryptionContext:${condition.key}"
+        values   = [condition.value]
+      }
+    }
   }
 }
 
@@ -143,11 +146,6 @@ resource "aws_security_group" "router" {
   tags        = merge(data.pf_aws_tags.tags.tags, { Name = var.name })
 
   lifecycle {
-    precondition {
-      condition     = (var.backend == "headscale") == (var.headscale != null)
-      error_message = "Set headscale exactly when backend is headscale."
-    }
-
     create_before_destroy = true
   }
 }
@@ -206,13 +204,12 @@ resource "aws_launch_template" "router" {
   # SNAT (the Tailscale default) sends return traffic to the router's own address,
   # so neither source/dest check changes nor VPC routes to 100.64.0.0/10 are needed.
   user_data = base64encode(templatefile("${path.module}/user_data.sh.tftpl", {
-    region        = data.aws_region.current.region
-    secret_id     = aws_secretsmanager_secret.enrollment.arn
-    tag           = var.tailscale_tag
-    routes        = join(",", local.routes)
-    hostname      = each.value.hostname
-    headscale_url = local.headscale_url
-    managed       = var.headscale != null
+    region       = data.aws_region.current.region
+    ciphertext   = aws_kms_ciphertext.oauth_secret.ciphertext_blob
+    context_args = join(",", [for k, v in local.encryption_context : "${k}=${v}"])
+    tag          = var.tailscale_tag
+    routes       = join(",", local.routes)
+    hostname     = each.value.hostname
   }))
 
   tag_specifications {
@@ -259,7 +256,7 @@ resource "aws_autoscaling_group" "router" {
     }
   }
 
-  depends_on = [aws_iam_role_policy.router, aws_secretsmanager_secret_version.oauth_secret, aws_route53_record.managed_headscale]
+  depends_on = [aws_iam_role_policy.router]
 }
 
 ##########################################################################
@@ -267,7 +264,7 @@ resource "aws_autoscaling_group" "router" {
 ##########################################################################
 
 resource "tailscale_dns_split_nameservers" "vpc" {
-  for_each    = local.hosted_tailscale ? toset(var.split_dns_domains) : toset([])
+  for_each    = toset(var.split_dns_domains)
   domain      = each.key
   nameservers = [local.resolver]
 }
