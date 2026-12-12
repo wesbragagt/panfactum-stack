@@ -46,7 +46,6 @@ locals {
 
   all_verbs  = ["get", "list", "watch", "create", "delete", "patch", "update"]
   read_verbs = ["get", "list", "watch"]
-  list_verbs = ["list"]
 }
 
 resource "kubernetes_cluster_role" "admins" {
@@ -169,11 +168,6 @@ resource "kubernetes_cluster_role" "restricted_readers" {
     resources  = ["*"]
     verbs      = local.read_verbs
   }
-  rule {
-    api_groups = [""]
-    resources  = ["secrets"]
-    verbs      = local.list_verbs
-  }
 }
 
 resource "kubernetes_cluster_role_binding" "restricted_readers" {
@@ -214,11 +208,6 @@ resource "kubernetes_cluster_role" "readers" {
   rule {
     api_groups = ["metrics.k8s.io"]
     resources  = ["*"]
-    verbs      = local.read_verbs
-  }
-  rule {
-    api_groups = [""]
-    resources  = ["secrets"]
     verbs      = local.read_verbs
   }
 }
