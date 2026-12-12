@@ -23,10 +23,17 @@ resource "kubectl_manifest" "pull_through_cache_policy" {
         ]
       }
       # NOTE: Talos runs static pods locally. Rewriting their API mirror would misreport the image in use.
-      matchConditions = [{
-        name       = "exclude-static-pod-mirrors"
-        expression = "!(\"kubernetes.io/config.mirror\" in object.metadata.?annotations.orValue({}))"
-      }]
+      matchConditions = [
+        {
+          name       = "exclude-static-pod-mirrors"
+          expression = "!(\"kubernetes.io/config.mirror\" in object.metadata.?annotations.orValue({}))"
+        },
+        {
+          # NOTE: CNPG compares the running image with the Cluster image and recreates rewritten instances forever.
+          name       = "exclude-cnpg-instances"
+          expression = "object.metadata.?labels[?\"cnpg.io/podRole\"].orValue(\"\") != \"instance\""
+        }
+      ]
       variables = [{
         name = "registries"
         expression = jsonencode(merge(
