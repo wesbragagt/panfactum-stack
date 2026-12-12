@@ -1,0 +1,108 @@
+{/* lint disable no-duplicate-headings */}
+
+{/* eslint-disable import-x/order */}
+
+## Inputs
+
+The following input variables are supported:
+
+### auth\_path
+
+Description: Mount path of the JWT auth method that accepts AWS STS web identity tokens.
+
+Type: `string`
+
+Default: `"jwt-talos"`
+
+### group\_roles
+
+Description: Map of Panfactum group to the Talos role its principals may sign for and the certificate lifetime in seconds. Groups that share a role must share the lifetime.
+
+Type:
+
+```hcl
+map(object({
+    role = string
+    ttl  = number
+  }))
+```
+
+Default:
+
+```json
+{
+  "pf:admins": {
+    "role": "os:operator",
+    "ttl": 3600
+  },
+  "pf:readers": {
+    "role": "os:reader",
+    "ttl": 28800
+  },
+  "pf:restricted-readers": {
+    "role": "os:reader",
+    "ttl": 28800
+  },
+  "pf:superusers": {
+    "role": "os:admin",
+    "ttl": 900
+  }
+}
+```
+
+### iam\_login
+
+Description: The iam\_login output of aws\_kube\_talos. The module reads its STS issuer and its PKI audience, which the Kubernetes API does not accept.
+
+Type:
+
+```hcl
+object({
+    issuer       = string
+    pki_audience = string
+  })
+```
+
+Default: n/a
+
+### pki\_path
+
+Description: Mount path of the Talos client PKI. Never an existing PKI mount.
+
+Type: `string`
+
+Default: `"pki-talos"`
+
+### principal\_groups
+
+Description: Map of IAM principal ARN to Panfactum group, as the iam\_login\_role\_groups output of aws\_kube\_talos.
+
+Type: `map(string)`
+
+Default: n/a
+
+## Outputs
+
+The following outputs are exported:
+
+### auth\_path
+
+Description: Mount path of the JWT auth method. Log in at /v1/auth/<auth\_path>/login.
+
+### ca\_certificate
+
+Description: Public PEM of the Talos client CA, for machine.acceptedCAs.
+
+### roles
+
+Description: Map of Talos role to its JWT auth role name, CSR sign path and certificate lifetime in seconds.
+
+## Providers
+
+The following providers are needed by this module:
+
+- [vault](https://registry.terraform.io/providers/hashicorp/vault/5.13.0/docs) (5.13.0)
+
+{/* eslint-enable import-x/order */}
+
+{/* lint enable no-duplicate-headings */}
