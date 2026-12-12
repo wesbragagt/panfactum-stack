@@ -32,6 +32,8 @@ locals {
   control_plane_node_count = length(var.control_plane)
   control_plane_ip_set     = anytrue([for n in var.control_plane : n.private_ip != null])
 
+  private_api_zone_name = var.private_api_dns_name == null ? null : join(".", slice(split(".", var.private_api_dns_name), 1, length(split(".", var.private_api_dns_name))))
+
   public_ip        = var.control_plane_public_ip_enabled ? aws_eip.api[0].public_ip : null
   api_host         = var.api_dns != null ? var.api_dns.name : coalesce(local.public_ip, var.control_plane[0].private_ip, "unset")
   cluster_endpoint = var.private_api_dns_name == null ? "https://${local.api_host}:6443" : "https://${var.private_api_dns_name}:6443"
@@ -45,8 +47,7 @@ locals {
   configured_talos_api_endpoint = (
     var.talos_access_transport == "bootstrap_public" ? local.bootstrap_public_host :
     var.talos_api_endpoint != "" ? var.talos_api_endpoint :
-    var.talos_access_transport == "vpn" ? (local.stable_api_hostname != null ? local.stable_api_hostname : var.control_plane[0].private_ip) :
-    "127.0.0.1"
+    local.stable_api_hostname != null ? local.stable_api_hostname : var.control_plane[0].private_ip
   )
   talos_api_endpoint = var.talos_api_endpoint == null ? aws_eip_association.api[0].public_ip : local.configured_talos_api_endpoint
 
@@ -198,7 +199,7 @@ resource "aws_eip_association" "api" {
 
 resource "aws_route53_zone" "private_api" {
   count = var.private_api_dns_name == null ? 0 : 1
-  name  = join(".", slice(split(".", var.private_api_dns_name), 1, length(split(".", var.private_api_dns_name))))
+  name  = local.private_api_zone_name
 
   vpc {
     vpc_id = var.vpc_id

@@ -114,14 +114,13 @@ variable "talos_api_endpoint" {
 }
 
 variable "talos_access_transport" {
-  description = "Talos operator transport. bootstrap_public selects the temporary public load balancer. vpn selects the configured bootstrap controller's fixed private IP. The empty default keeps the legacy 127.0.0.1 endpoint."
+  description = "Talos operator transport. bootstrap_public selects the temporary public load balancer. vpn selects the configured bootstrap controller's fixed private IP."
   type        = string
-  default     = ""
   nullable    = false
 
   validation {
-    condition     = contains(["", "vpn", "bootstrap_public"], var.talos_access_transport)
-    error_message = "talos_access_transport must be vpn, bootstrap_public, or empty."
+    condition     = contains(["vpn", "bootstrap_public"], var.talos_access_transport)
+    error_message = "talos_access_transport must be vpn or bootstrap_public."
   }
 }
 

@@ -19,6 +19,7 @@ ROLE_PATH = f"arn:aws:iam::{ACCOUNT}:role/aws-reserved/sso.amazonaws.com/"
 CONFIG = {
     "issuer": "https://canary.tokens.sts.global.api.aws",
     "audience": "canary",
+    "pki_audience": "canary/talos-pki",
     "region": "us-east-2",
     "role_arns": {role: f"{ROLE_PATH}AWSReservedSSO_{role}_abcd" for role in iam.ROLES},
 }
@@ -57,7 +58,8 @@ class IamLoginTest(unittest.TestCase):
             command = call.args[0]
             self.assertEqual(command[:7], ["aws", "sts", operation, "--profile", ARGS.profile,
                                            "--region", CONFIG["region"]])
-        self.assertIn(CONFIG["audience"], run.call_args.args[0])
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--audience") + 1], CONFIG["audience"])
         self.assertEqual(credential["kind"], "ExecCredential")
         self.assertEqual(credential["status"]["token"], response["WebIdentityToken"])
 

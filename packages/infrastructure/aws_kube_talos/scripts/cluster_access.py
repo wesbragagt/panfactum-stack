@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 TALOS_ROLE_TTLS = {"os:reader": "24h", "os:operator": "24h", "os:admin": "1h"}
 CERT_RENEWAL_WINDOW = 30 * 24 * 3600
+CREDENTIAL_CACHE_TTL = 3600
 
 
 class AccessError(Exception):
@@ -241,13 +242,19 @@ def rbac_talosconfig(args, directory, private_ip, endpoints):
         raise AccessError(hint) from exc
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise AccessError(f"PKI endpoint answered HTTP {code}; redirects are refused")
+
+
 def pki_post(url, body, token=None):
     # NOTE: Cloudflare in front of the engine answers 403 error 1010 to the default Python-urllib User-Agent.
     headers = {"Content-Type": "application/json", "User-Agent": "talos-cluster-access/1"}
     if token:
         headers["X-Vault-Token"] = token
     request = urllib.request.Request(url, json.dumps(body).encode(), headers, method="POST")
-    with urllib.request.urlopen(request, timeout=30) as response:
+    # NOTE: urllib follows 301/302/303 redirects, even from https to http, and would forward X-Vault-Token.
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
         return json.loads(response.read())
 
 
@@ -255,6 +262,8 @@ def pki_metadata(args):
     meta = json.loads(args.talos_pki) if args.talos_pki else {}
     fields = ("address", "auth_path", "sign_mount", "ca_certificate", "iam_login", "iam_profile")
     missing = [field for field in fields if not meta.get(field)]
+    if meta.get("iam_login") and not meta["iam_login"].get("pki_audience"):
+        missing.append("iam_login.pki_audience")
     if missing:
         raise AccessError(f"{args.cluster} has no PKI metadata ({', '.join(missing)}): add talos_pki to cluster_info.talos "
                           "and iam_profile to the user config, or use --talos-source mint")
@@ -262,6 +271,25 @@ def pki_metadata(args):
     if url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost")):
         raise AccessError("PKI address must be an HTTPS URL")
     return meta
+
+
+def der(tag, content):
+    size = len(content)
+    head = bytes([size]) if size < 128 else bytes([0x80 | (size.bit_length() + 7) // 8]) + size.to_bytes((size.bit_length() + 7) // 8, "big")
+    return bytes([tag]) + head + content
+
+
+def ed25519_csr(common_name, key, directory):
+    # NOTE: openssl req caps a CN at 64 characters, shorter than an IAM role ARN, so the CSR is assembled and signed by hand.
+    spki = command(["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"])
+    name = der(0x30, der(0x31, der(0x30, der(0x06, bytes.fromhex("550403")) + der(0x0C, common_name.encode()))))
+    info = der(0x30, der(0x02, b"\0") + name + spki + der(0xA0, b""))
+    tbs = directory / "client.tbs"
+    private_write(tbs, info)
+    signature = command(["openssl", "pkeyutl", "-sign", "-inkey", str(key), "-rawin", "-in", str(tbs)])
+    body = info + der(0x30, der(0x06, bytes.fromhex("2b6570"))) + der(0x03, b"\0" + signature)
+    pem = base64.encodebytes(der(0x30, body)).decode()
+    return f"-----BEGIN CERTIFICATE REQUEST-----\n{pem}-----END CERTIFICATE REQUEST-----\n"
 
 
 def pki_talosconfig(args, directory, private_ip, endpoints):
@@ -275,7 +303,8 @@ def pki_talosconfig(args, directory, private_ip, endpoints):
     base = meta["address"].rstrip("/")
     try:
         iam_config = directory / "iam-login.json"
-        iam_config.write_text(json.dumps(meta["iam_login"]))
+        # NOTE: The PKI audience keeps a token sent to the engine from authenticating to the Kubernetes API.
+        iam_config.write_text(json.dumps({**meta["iam_login"], "audience": meta["iam_login"]["pki_audience"]}))
         token = iam_login.credential(iam_login.load_config(iam_config), SimpleNamespace(
             profile=meta["iam_profile"], aws_cli="aws"))["status"]["token"]
         for role in roles:
@@ -290,12 +319,13 @@ def pki_talosconfig(args, directory, private_ip, endpoints):
             raise AccessError("every role was refused")
         key = directory / "client.key"
         command(["talosctl", "gen", "key", "--name", str(directory / "client")])
-        csr = directory / "client.csr"
         # NOTE: talosctl labels its PKCS#8 key "ED25519 PRIVATE KEY", which openssl rejects.
         pkcs8 = directory / "client.pkcs8.pem"
         private_write(pkcs8, key.read_bytes().replace(b"ED25519 PRIVATE KEY", b"PRIVATE KEY"))
-        command(["openssl", "req", "-new", "-key", str(pkcs8), "-subj", "/CN=talos-client", "-out", str(csr)])
-        data = pki_post(f"{base}/v1/{meta['sign_mount']}/sign/{auth_role}", {"csr": csr.read_text()}, client)["data"]
+        # NOTE: The role signs only the principal ARN carried in the token's sub claim, so the CSR must use it as the CN.
+        subject = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "==="))["sub"]
+        csr = ed25519_csr(subject, pkcs8, directory)
+        data = pki_post(f"{base}/v1/{meta['sign_mount']}/sign/{auth_role}", {"csr": csr}, client)["data"]
         chain = [data["certificate"], *(data.get("ca_chain") or [])]
         crt = "\n".join(item.strip() for item in chain) + "\n"
     except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError, AccessError) as exc:
@@ -341,6 +371,8 @@ def credential_status(config, directory):
     expiry = ssl.cert_time_to_seconds(output.removeprefix("notAfter="))
     if expiry <= time.time():
         raise AccessError("The protected kubeconfig client certificate has expired; refresh it at the source")
+    # NOTE: The certificate lasts a year, so the cache entry is capped to end access soon after the source revokes it.
+    expiry = min(expiry, time.time() + CREDENTIAL_CACHE_TTL)
     status["expirationTimestamp"] = datetime.fromtimestamp(expiry, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return status
 

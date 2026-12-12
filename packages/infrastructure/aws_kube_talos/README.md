@@ -147,8 +147,10 @@ This module replaces `aws_eks`. It needs Talos-only setup before the apply.
    Point `dependency.vpc.config_path` at the caller that owns the shared VPC
    and `dependency.router.config_path` at the VPN subnet router. Set
    `talos_transport_enabled: true` in the region metadata so
-   `talos_transport` resolves to the registered transport. For a first apply
-   without a VPN route, export `PF_TALOS_TRANSPORT=bootstrap_public` as the
+   `talos_transport` resolves to the registered transport, or to `vpn` in CI.
+   Without that flag `talos_transport` is empty and the module rejects it,
+   because `talos_access_transport` is required and accepts only `vpn` or
+   `bootstrap_public`. For a first apply without a VPN route, export `PF_TALOS_TRANSPORT=bootstrap_public` as the
    [Talos bootstrap guide](../../../../../docs/talos-new-cluster-bootstrap.md#public-bootstrap-before-vpn) describes.
 
    The Talos provider connects to the endpoint that `talos_access_transport` selects. Cluster nodes need a separate private Kubernetes endpoint. `private_api_dns_name` creates a private hosted zone and an API record for the controllers. Use a unique parent domain per cluster in a shared VPC, such as `api.a.internal` and `api.b.internal`. A single-controller cluster can use a fixed `control_plane` `private_ip` in place of private DNS.
@@ -432,6 +434,81 @@ Use this when etcd has lost quorum. See also "Recovery" below.
 Never run a full apply to recover a cluster without checking `talos_cluster.this` first. If it is missing from state and the replacement controller has no etcd data, the apply creates an empty etcd. Exclude that resource, restore the snapshot with `talosctl bootstrap --recover-from`, then reconcile.
 
 If the first apply cannot reach Talos, target what the first call needs, then run a full plan and apply: `aws_instance.control_plane`, `aws_security_group.nodes`, `aws_vpc_security_group_ingress_rule.talos_api_source`, `aws_vpc_security_group_ingress_rule.self`, `aws_vpc_security_group_egress_rule.nodes_all` and `aws_route53_record.private_api`.
+
+## Revoke a leaked client credential
+
+Talos has no certificate revocation list. What revokes a credential depends on which CA signed it.
+
+- A certificate from the Vault PKI (`accepted_client_cas`) stops working when you remove the PKI CA PEM from `accepted_client_cas` and apply. Talos applies `machine.acceptedCAs` without a reboot. Removing the PEM revokes every certificate that CA signed, not one.
+- A certificate signed by the os CA is not revoked by that change. That covers the Terraform `os:admin` certificate (`terragrunt output -raw talosconfig`), the admin kubeconfig and every certificate from `--talos-source mint`. A mint certificate is short lived (1h to 24h) and expires on its own. The Terraform certificate is valid for a year.
+- The only revocation for an os-CA-signed certificate is to rotate the os CA. Every certificate the old CA signed stops working, including your own.
+
+Rotate with the break-glass talosconfig over the `vpn` transport, or over `bootstrap_public` while bootstrap mode is on. The command defaults to `--dry-run`. Run the dry run first, read its output, then repeat with `--dry-run=false`:
+
+On the `vpn` transport, use a controller private IP as the endpoint:
+
+```sh
+cd environments/<env>/<region>/<caller>
+TALOSCONFIG="$(umask 077; mktemp)"
+terragrunt output -raw talosconfig > "$TALOSCONFIG"
+talosctl --talosconfig "$TALOSCONFIG" rotate-ca --talos=true --kubernetes=false \
+  --control-plane-nodes <ip>,<ip>,<ip> --worker-nodes <ip>,<ip> \
+  --endpoints <controller-ip> --nodes <controller-ip> --dry-run
+```
+
+On `bootstrap_public`, export the transport before `terragrunt output`, because Terragrunt reads `PF_TALOS_TRANSPORT` and `talosctl` does not. The private IPs are not reachable over the public load balancer, so pass the public Talos endpoint as `--endpoints` and keep the private IP in `--nodes` and the node lists:
+
+```sh
+cd environments/<env>/<region>/<caller>
+export PF_TALOS_TRANSPORT=bootstrap_public
+TALOSCONFIG="$(umask 077; mktemp)"
+terragrunt output -raw talosconfig > "$TALOSCONFIG"
+talosctl --talosconfig "$TALOSCONFIG" rotate-ca --talos=true --kubernetes=false \
+  --control-plane-nodes <ip>,<ip>,<ip> --worker-nodes <ip>,<ip> \
+  --endpoints "$(terragrunt output -raw bootstrap_public_talos_endpoint)" --nodes <controller-ip> --dry-run
+```
+
+`--worker-nodes` lists the worker IPs because `rotate-ca` takes both node lists from its flags. Omit it on a cluster with no workers.
+
+The Kubernetes API CA is the counterpart. It is separate from the os CA and signs the API server's certificates and the admin kubeconfig client certificate. Rotate it with `--talos=false --kubernetes=true` and the same node flags. Run `kubectl` against the cluster afterwards, because the old kubeconfig CA stops validating.
+
+A rotation changes the secrets that Terraform holds in `talos_machine_secrets`. The module does not yet write the rotated CAs back, so a plan after a rotation shows drift. The automated rotation and write-back belong to [kube-talos-certificate-rotation](../../../../../.specs/kube-talos-certificate-rotation/spec.md). Do not rotate by hand before reading that spec.
+
+## Recover from an expired admin certificate
+
+The module renews the Terraform `os:admin` certificate only when someone plans and applies within its last 30 days. A plan in that window replaces the certificate. The `admin_certificate_expiry` check warns from 45 days before expiry, 15 days before that window opens. Apply the module within the 30 days to renew.
+
+After expiry, `terragrunt output -raw talosconfig` still prints the old certificate, but the controllers reject it. A plan that refreshes `talos_machine` and `talos_cluster` contacts the nodes with that certificate and fails.
+
+1. Reach the Talos API through a path that does not use the expired certificate. If the cluster has `talos_pki` in `cluster_info.talos`, a PKI certificate still works because a different CA signed it:
+
+   ```sh
+   talos_config="$(pf-update-kube-talos --talosconfig --role os:admin --talos-source pki)"
+   talosctl --talosconfig "$talos_config" -n <controller-ip> version
+   ```
+
+   Use `PF_TALOS_TRANSPORT=bootstrap_public` while bootstrap mode is on, otherwise the default `vpn` transport. This step only confirms the cluster is healthy. It does not renew anything.
+2. Plan without refreshing, so the provider does not contact the cluster with the expired certificate. The plan must show `tls_locally_signed_cert.admin` replaced and the dependent `talos_machine`, `talos_cluster` and `talos_cluster_kubeconfig` updated in place, with no other deletes or replaces:
+
+   ```sh
+   cd environments/<env>/<region>/<caller>
+   terragrunt plan -refresh=false -out=admin-renew.tfplan
+   ```
+
+3. Apply the saved plan. Terraform signs the new certificate first, and the provider uses it for the in-place updates:
+
+   ```sh
+   terragrunt apply admin-renew.tfplan
+   ```
+
+4. Check access and run a normal plan. It must report no changes:
+
+   ```sh
+   terragrunt output -raw talosconfig > /dev/null && terragrunt plan
+   pf-update-kube-talos --build --module <caller>
+   ```
+
+If the PKI is not configured, no other certificate is accepted and the apply cannot reach the nodes. Rotate or recover the os CA as in [kube-talos-certificate-rotation](../../../../../.specs/kube-talos-certificate-rotation/spec.md).
 
 ## Version upgrades
 

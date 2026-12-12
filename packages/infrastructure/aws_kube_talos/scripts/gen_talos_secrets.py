@@ -9,9 +9,19 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+
+
+def exists_message(target):
+    return f"{target} already exists; delete it deliberately if you really want a new cluster PKI"
+
+
+def exit_on_signal(signum, frame):
+    # NOTE: Raising SystemExit runs the finally block, so the plaintext work directory is removed when the terminal closes.
+    sys.exit(128 + signum)
 
 
 def main():
@@ -23,27 +33,39 @@ def main():
 
     # Regenerating replaces the whole cluster PKI, so never overwrite silently.
     if target.exists():
-        sys.exit(f"{target} already exists; delete it deliberately if you really want a new cluster PKI")
+        sys.exit(exists_message(target))
     for tool in ("talosctl", "sops"):
         if not shutil.which(tool):
             sys.exit(f"{tool} not found in PATH")
 
-    work = Path(tempfile.mkdtemp(prefix="talos-secrets-"))
+    signal.signal(signal.SIGTERM, exit_on_signal)
+    signal.signal(signal.SIGHUP, exit_on_signal)
+    work = None
+    encrypted = None
     try:
+        # NOTE: $XDG_RUNTIME_DIR is tmpfs on systemd hosts, so plaintext does not reach disk.
+        work = Path(tempfile.mkdtemp(prefix="talos-secrets-", dir=os.environ.get("XDG_RUNTIME_DIR")))
         os.chmod(work, 0o700)
         secrets = work / "secrets.yaml"
         subprocess.run(["talosctl", "gen", "secrets", "--output-file", str(secrets)],
                        check=True, stdout=subprocess.DEVNULL)
 
-        encrypted = work / "encrypted.yaml"
-        with encrypted.open("w") as file:
+        # NOTE: The temp file sits beside the target so os.link stays on one filesystem and fails if the target appeared.
+        fd, name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        encrypted = Path(name)
+        with os.fdopen(fd, "w") as file:
             # --filename-override makes sops pick the creation rule for the final path, not the temp path.
             subprocess.run(["sops", "encrypt", "--filename-override", str(target),
                             "--input-type", "yaml", "--output-type", "yaml", str(secrets)],
                            check=True, stdout=file)
-        shutil.copyfile(encrypted, target)
+        os.link(encrypted, target)
+    except FileExistsError:
+        sys.exit(exists_message(target))
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if work:
+            shutil.rmtree(work, ignore_errors=True)
+        if encrypted:
+            encrypted.unlink(missing_ok=True)
     print(f"Wrote {target}")
 
 

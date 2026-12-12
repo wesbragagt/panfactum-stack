@@ -64,6 +64,8 @@ variables {
     secrets    = { bootstrap_token = "x", secretbox_encryption_secret = "x" }
     trustdinfo = { token = "x" }
   }
+
+  talos_access_transport = "vpn"
 }
 
 
@@ -162,6 +164,12 @@ run "reject_duplicate_subnets" {
   expect_failures = [var.control_plane]
 }
 
+run "reject_empty_transport" {
+  command = plan
+  variables { talos_access_transport = "" }
+  expect_failures = [var.talos_access_transport]
+}
+
 run "reject_x86_controller" {
   command = plan
   variables { control_plane = [{ subnet = "PRIVATE_A", private_ip = "10.0.1.10", instance_type = "m6i.large" }] }
@@ -177,8 +185,7 @@ run "reject_x86_controller" {
 run "shrink_blocked_while_removed_controller_is_etcd_member" {
   command = plan
   variables {
-    control_plane      = [{ subnet = "a", private_ip = "10.0.1.10" }]
-    talos_api_endpoint = "127.0.0.1"
+    control_plane = [{ subnet = "a", private_ip = "10.0.1.10" }]
   }
   override_data {
     target = data.aws_instances.removed_control_plane
@@ -194,8 +201,7 @@ run "shrink_blocked_while_removed_controller_is_etcd_member" {
 run "shrink_allowed_after_etcd_leave" {
   command = plan
   variables {
-    control_plane      = [{ subnet = "a", private_ip = "10.0.1.10" }]
-    talos_api_endpoint = "127.0.0.1"
+    control_plane = [{ subnet = "a", private_ip = "10.0.1.10" }]
   }
   override_data {
     target = data.aws_instances.removed_control_plane
@@ -796,6 +802,45 @@ run "bootstrap_public_rejects_unrelated_zone" {
     values = { ids = ["subnet-0123456789abcdef0"] }
   }
   expect_failures = [data.aws_route53_zone.bootstrap_public]
+}
+
+run "bootstrap_public_rejects_private_zone_shadowing_public_zone" {
+  command = plan
+  variables {
+    talos_access_transport = "bootstrap_public"
+    private_api_dns_name   = "api.example.com"
+    bootstrap_public       = { dns_zone_id = "Z0123456789", operator_cidr = "198.51.100.10/32" }
+  }
+  override_data {
+    target = data.aws_route53_zone.bootstrap_public
+    values = { name = "example.com" }
+  }
+  override_data {
+    target = data.aws_subnets.bootstrap_public
+    values = { ids = ["subnet-0123456789abcdef0"] }
+  }
+  expect_failures = [data.aws_route53_zone.bootstrap_public]
+}
+
+run "bootstrap_public_accepts_dedicated_private_zone_parent" {
+  command = plan
+  variables {
+    talos_access_transport = "bootstrap_public"
+    private_api_dns_name   = "api.c1.example.com"
+    bootstrap_public       = { dns_zone_id = "Z0123456789", operator_cidr = "198.51.100.10/32" }
+  }
+  override_data {
+    target = data.aws_route53_zone.bootstrap_public
+    values = { name = "example.com" }
+  }
+  override_data {
+    target = data.aws_subnets.bootstrap_public
+    values = { ids = ["subnet-0123456789abcdef0"] }
+  }
+  assert {
+    condition     = aws_route53_zone.private_api[0].name == "c1.example.com"
+    error_message = "The private zone must be the dedicated parent c1.example.com."
+  }
 }
 
 run "bootstrap_public_rejects_missing_private_dns" {

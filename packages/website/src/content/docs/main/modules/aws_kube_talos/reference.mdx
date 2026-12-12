@@ -6,6 +6,14 @@
 
 The following input variables are supported:
 
+### accepted\_client\_cas
+
+Description: PEM CA certificates added to machine.acceptedCAs on control planes, so Talos API client certificates issued by these CAs are accepted. The Terraform-issued os:admin certificate keeps working.
+
+Type: `list(string)`
+
+Default: `[]`
+
 ### ami\_id
 
 Description: Optional custom Talos AMI ID.
@@ -61,22 +69,6 @@ object({
 
 Default: `null`
 
-### client\_configuration
-
-Description: Talos admin client credentials (base64 CA, certificate, key) that Terraform uses for the Talos API. Signed by the os CA in machine\_secrets; produced by scripts/gen\_talos\_secrets.py.
-
-Type:
-
-```hcl
-object({
-    ca_certificate     = string
-    client_certificate = string
-    client_key         = string
-  })
-```
-
-Default: `null`
-
 ### cluster\_name
 
 Description: The name of the Talos cluster. Used for the Talos/Kubernetes cluster name and AWS resource names.
@@ -87,7 +79,7 @@ Default: n/a
 
 ### control\_plane
 
-Description: Control plane nodes, one entry each: subnet (Name tag, required), optional fixed private\_ip (null lets AWS assign one) and optional instance\_type. The first entry bootstraps talos\_cluster and is the endpoint fallback. Node state is keyed by list position, so only append entries; reordering or removing one replaces nodes. A fixed private\_ip lets an SSM tunnel target the controller before it exists. An instance\_type change resizes that controller in place (stop, modify, start); T2 types are not supported by Talos. More than one entry requires private\_api\_dns\_name.
+Description: Control plane nodes, one entry each: subnet (Name tag, required), optional fixed private\_ip (null lets AWS assign one) and optional instance\_type. The first entry bootstraps talos\_cluster and is the endpoint fallback. Node state is keyed by list position, so only append entries; reordering or removing one replaces nodes. A fixed private\_ip lets the VPN transport target the controller before it exists. An instance\_type change resizes that controller in place (stop, modify, start); T2 types are not supported by Talos. More than one entry requires private\_api\_dns\_name.
 
 Type:
 
@@ -119,7 +111,7 @@ Default: `[]`
 
 ### control\_plane\_public\_ip\_enabled
 
-Description: Give controllers a public IP and an Elastic IP API endpoint. Off by default: controllers sit in private subnets and operators reach them through an SSM tunnel, which needs private\_api\_dns\_name or a control\_plane private\_ip.
+Description: Give controllers a public IP and an Elastic IP API endpoint. Off by default: controllers sit in private subnets and operators reach them through the VPN or bootstrap\_public transport, which needs private\_api\_dns\_name or a control\_plane private\_ip.
 
 Type: `bool`
 
@@ -127,11 +119,11 @@ Default: `false`
 
 ### control\_plane\_register\_with\_fqdn
 
-Description: Whether controllers register Nodes under the EC2 private DNS name so the external cloud provider can resolve them and set spec.providerID. Changing it on an existing cluster renames controller Nodes, so set it only on new clusters.
+Description: Whether controllers register Nodes under the EC2 private DNS name so the external cloud provider can resolve them and set spec.providerID. New clusters register under it by default. Clusters created with the old default must set this to false explicitly, because changing it renames controller Nodes.
 
 Type: `bool`
 
-Default: `false`
+Default: `true`
 
 ### control\_plane\_workloads\_enabled
 
@@ -184,7 +176,7 @@ Default: `"0 * * * *"`
 
 ### etcd\_pre\_membership\_snapshot\_enabled
 
-Description: Run the etcd-backup CronJob and wait for it before creating controllers that join an existing cluster.
+Description: Run the etcd-ops backup step as a Job and wait for it before creating controllers that join an existing cluster.
 
 Type: `bool`
 
@@ -192,7 +184,7 @@ Default: `true`
 
 ### etcd\_pre\_membership\_snapshot\_kubeconfig
 
-Description: Path to a kubeconfig that reaches the API through the operator tunnel. Required only when an apply adds controllers to an existing cluster; kubectl must be on PATH.
+Description: Path to a kubeconfig that reaches the private Kubernetes API and has a context named cluster\_name. The caller sets it only for an apply that adds controllers to an existing cluster; kubectl must be on PATH.
 
 Type: `string`
 
@@ -206,9 +198,26 @@ Type: `number`
 
 Default: `600`
 
+### extra\_principal\_arns
+
+Description: IAM principal ARNs, such as IAM users with static keys, mapped to Panfactum groups for Talos IAM login. Each key matches the aws\_eks extra\_*\_principal\_arns input of the same group. Identity Center roles and the account root user are added automatically.
+
+Type:
+
+```hcl
+object({
+    superusers         = optional(list(string), [])
+    admins             = optional(list(string), [])
+    readers            = optional(list(string), [])
+    restricted_readers = optional(list(string), [])
+  })
+```
+
+Default: `{}`
+
 ### image\_factory\_schematic\_id
 
-Description: Optional Talos Image Factory schematic ID. Derives the AWS installer from talos\_version and reconciles the schematic on existing controllers.
+Description: Optional Talos Image Factory schematic ID that replaces the module-built default (ecr-credential-provider and util-linux-tools). Derives the AWS installer from talos\_version and reconciles the schematic on existing controllers.
 
 Type: `string`
 
@@ -216,7 +225,7 @@ Default: `null`
 
 ### installer\_image
 
-Description: Optional explicit Talos installer image. Mutually exclusive with image\_factory\_schematic\_id.
+Description: Optional explicit Talos installer image. Mutually exclusive with image\_factory\_schematic\_id. When both are null, the module builds an Image Factory schematic with the ecr-credential-provider and util-linux-tools extensions.
 
 Type: `string`
 
@@ -289,13 +298,13 @@ object({
 
 Default: `null`
 
-### operator\_tunnel\_security\_group\_ids
+### monitoring\_enabled
 
-Description: Security groups of SSM tunnel hosts (for example one NAT per AZ) allowed to reach the private Kubernetes and Talos APIs.
+Description: Expose etcd, kube-controller-manager and kube-scheduler metrics on all interfaces for Prometheus. Enabling it on running controllers needs a reboot before etcd serves metrics.
 
-Type: `list(string)`
+Type: `bool`
 
-Default: `[]`
+Default: `false`
 
 ### panfactum\_scheduler\_enabled
 
@@ -337,7 +346,7 @@ Default: `20`
 
 ### secrets\_bundle
 
-Description: Decrypted talosctl secrets bundle, including clientconfig. Keep the source SOPS-encrypted.
+Description: Decrypted talosctl secrets bundle. Its clientconfig block is ignored; Terraform issues its own admin certificate from the os CA. Keep the source SOPS-encrypted.
 
 Type: `any`
 
@@ -357,41 +366,17 @@ Default:
 ]
 ```
 
-### ssm\_jump\_host\_enabled
-
-Description: Create an SSM jump host in the VPC that operators tunnel through to the private Kubernetes and Talos APIs.
-
-Type: `bool`
-
-Default: `false`
-
-### ssm\_jump\_host\_instance\_type
-
-Description: Instance type of the SSM jump host. Must support arm64.
-
-Type: `string`
-
-Default: `"t4g.nano"`
-
-### ssm\_jump\_host\_subnet
-
-Description: Name tag of the private subnet for the SSM jump host. Defaults to the first control\_plane entry's subnet.
-
-Type: `string`
-
-Default: `null`
-
 ### talos\_access\_transport
 
-Description: Talos operator transport. bootstrap\_public selects the temporary public load balancer. vpn selects the configured bootstrap controller's fixed private IP. ssm selects the module hook's loopback address and enables loopback SANs. The empty default retains legacy loopback behavior.
+Description: Talos operator transport. bootstrap\_public selects the temporary public load balancer. vpn selects the configured bootstrap controller's fixed private IP.
 
 Type: `string`
 
-Default: `""`
+Default: n/a
 
 ### talos\_api\_allowed\_cidrs
 
-Description: CIDRs allowed to reach the Talos API (TCP 50000). Empty by default; operators reach the API through the SSM tunnel instead.
+Description: CIDRs allowed to reach the Talos API (TCP 50000). Empty by default; operators reach the API through talos\_api\_source\_security\_groups or the bootstrap\_public load balancer instead.
 
 Type: `list(string)`
 
@@ -509,13 +494,21 @@ Description: CoreDNS service address in the primary service CIDR.
 
 Description: S3 bucket holding SSE-KMS encrypted etcd snapshots.
 
-### etcd\_backup\_cronjob\_manifest
-
-Description: CronJob YAML for Kubernetes-stage reconciliation after bootstrap. Contains Secret references, not credential values.
-
 ### etcd\_backup\_kms\_key\_arn
 
 Description: KMS key that encrypts etcd snapshots. Restores need kms:Decrypt on it.
+
+### etcd\_ops\_cronjob\_manifest
+
+Description: CronJob YAML for Kubernetes-stage reconciliation after bootstrap. Contains Secret references, not credential values.
+
+### iam\_login
+
+Description: Public operator metadata for scripts/iam\_login.py: `tofu output -json iam_login > operator.json`. A role with no matching IAM role is null, which the script rejects.
+
+### iam\_login\_role\_groups
+
+Description: Map of IAM principal ARN to Panfactum group (pf:superusers, pf:admins, pf:readers, pf:restricted-readers) used by the IAM login. ARNs only.
 
 ### kubeconfig
 
@@ -541,14 +534,6 @@ Description: Public service-account issuer; configure Talos to sign tokens with 
 
 Description: IAM OIDC provider for sts.amazonaws.com service-account tokens.
 
-### ssm\_jump\_host\_instance\_id
-
-Description: Instance ID of the SSM jump host, or null when ssm\_jump\_host\_enabled is false.
-
-### ssm\_jump\_host\_security\_group\_id
-
-Description: Security group of the SSM jump host, or null when ssm\_jump\_host\_enabled is false.
-
 ### stable\_api\_hostname
 
 Description: Shared Talos and Kubernetes API DNS name across public bootstrap and private access, when configured.
@@ -557,9 +542,17 @@ Description: Shared Talos and Kubernetes API DNS name across public bootstrap an
 
 Description: Talos AMI used by workers.
 
+### talos\_ca\_certificate
+
+Description: Base64-encoded public Talos os CA certificate. Never includes the key.
+
 ### talosconfig
 
 Description: talosctl client configuration.
+
+### worker\_bootstrap
+
+Description: Input for the kube\_karpenter\_node\_pools talos\_worker\_bootstrap variable: node\_bootstrap plus the worker secrets, so callers need no SOPS decryption.
 
 ## Providers
 
@@ -572,6 +565,8 @@ The following providers are needed by this module:
 - [pf](https://registry.terraform.io/providers/panfactum/pf/0.0.7/docs) (0.0.7)
 
 - talos (0.12.0)
+
+- [tls](https://registry.terraform.io/providers/hashicorp/tls/4.2.1/docs) (4.2.1)
 
 {/* eslint-enable import-x/order */}
 

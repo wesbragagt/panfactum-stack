@@ -34,6 +34,12 @@ data "aws_route53_zone" "bootstrap_public" {
       )
       error_message = "bootstrap_public.dns_zone_id must be a public Route 53 hosted zone for private_api_dns_name."
     }
+
+    # NOTE: A private zone named like the public zone hides every public record in it from the VPC and tailnet split DNS.
+    postcondition {
+      condition     = lower(local.private_api_zone_name) != lower(trimsuffix(self.name, "."))
+      error_message = "The private API zone ${local.private_api_zone_name} would shadow the public zone ${trimsuffix(self.name, ".")}. Use a dedicated parent such as api.<cluster>.${trimsuffix(self.name, ".")}."
+    }
   }
 }
 

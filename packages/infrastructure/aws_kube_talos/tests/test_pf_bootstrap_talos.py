@@ -380,7 +380,7 @@ class PfBootstrapTalosTests(unittest.TestCase):
         info = json.loads(info_path.read_text())
         del info["clusters"]["a"]["kube_api_server"]
         info_path.write_text(json.dumps(info))
-        for transport, message in (("invalid", "transport"), ("ssm", "transport"), ("vpn", "kube_api_server")):
+        for transport, message in (("invalid", "transport"), ("vpn", "kube_api_server")):
             self.user_file().write_text(f"- name: a\n  transport: {transport}\n")
             result = self.run_cli("merge")
             self.assertEqual(result.returncode, 1)

@@ -1,3 +1,5 @@
+import base64
+import http.server
 import importlib.util
 import json
 import os
@@ -5,6 +7,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import unittest.mock
 from types import SimpleNamespace
@@ -59,6 +63,73 @@ class ClusterAccessTest(unittest.TestCase):
                 with unittest.mock.patch.dict(os.environ, exec_info(ca)):
                     self.assertEqual(module.vpn_credential(args), credentials[expected])
             self.assertEqual(fetch.call_count, 2)
+
+    def test_credential_cache_expires_after_one_hour_even_for_a_year_certificate(self):
+        key = base64.b64encode(b"key").decode()
+        cert = base64.b64encode(b"cert").decode()
+        config = {"contexts": [{"name": "c", "context": {"user": "u"}}], "current-context": "c",
+                  "users": [{"name": "u", "user": {"client-certificate-data": cert, "client-key-data": key}}]}
+        now = 1_800_000_000
+        year = now + 365 * 24 * 3600
+        enddate = time.strftime("notAfter=%b %e %H:%M:%S %Y GMT", time.gmtime(year)).encode()
+        fetched = []
+        real = module.credential_status
+
+        def fetch(*_args):
+            fetched.append(1)
+            with tempfile.TemporaryDirectory() as scratch:
+                return real(config, Path(scratch))
+
+        with tempfile.TemporaryDirectory() as directory, \
+                unittest.mock.patch.object(module, "command", return_value=enddate), \
+                unittest.mock.patch.object(module, "read_source_kubeconfig"), \
+                unittest.mock.patch.object(module, "credential_status", side_effect=fetch):
+            args = SimpleNamespace(module=Path("/module"), profile="test", region="us-east-2",
+                                   state_dir=Path(directory), source_kubeconfig=None)
+            with unittest.mock.patch.object(module.time, "time", return_value=now):
+                first = module.vpn_credential(args)
+                module.vpn_credential(args)
+            self.assertEqual(first["expirationTimestamp"], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 3600)))
+            self.assertEqual(len(fetched), 1)
+            with unittest.mock.patch.object(module.time, "time", return_value=now + 3601):
+                module.vpn_credential(args)
+            self.assertEqual(len(fetched), 2)
+
+    def test_pki_post_refuses_redirects_without_leaking_the_token(self):
+        class Redirector(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:1/")
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with self.assertRaises(module.AccessError) as caught:
+                module.pki_post(f"http://127.0.0.1:{server.server_port}/v1/x", {}, token="s3cret-token")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("302", str(caught.exception))
+        self.assertNotIn("s3cret-token", str(caught.exception))
+
+    def test_csr_carries_a_cn_longer_than_the_openssl_limit_and_verifies(self):
+        arn = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_Superuser_2cc21eae854a7323"
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            key = directory / "key.pem"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True)
+            csr = directory / "client.csr"
+            csr.write_text(module.ed25519_csr(arn, key, directory))
+            result = subprocess.run(["openssl", "req", "-in", str(csr), "-noout", "-verify", "-subject"],
+                                    capture_output=True, text=True)
+        self.assertGreater(len(arn), 64)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"CN={arn}", result.stdout)
 
 
 if __name__ == "__main__":

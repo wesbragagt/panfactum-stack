@@ -42,3 +42,11 @@ resource "tls_locally_signed_cert" "admin" {
   early_renewal_hours   = 720
   allowed_uses          = ["digital_signature", "client_auth"]
 }
+
+# NOTE: The threshold is early_renewal_hours plus 360h. At early_renewal_hours the plan replaces the certificate and validity_end_time is unknown, so a threshold there could never warn.
+check "admin_certificate_expiry" {
+  assert {
+    condition     = timecmp(tls_locally_signed_cert.admin.validity_end_time, timeadd(plantimestamp(), "${tls_locally_signed_cert.admin.early_renewal_hours + 360}h")) > 0
+    error_message = "The Terraform os:admin certificate expires in under 45 days. The next apply within the last 30 days renews it. After expiry, terragrunt output -raw talosconfig stops working. See the README section Recover from an expired admin certificate."
+  }
+}

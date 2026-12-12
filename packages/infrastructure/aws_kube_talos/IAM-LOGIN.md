@@ -23,8 +23,8 @@ A role ARN that matches two of the four regexes fails the plan with a duplicate 
 | Superuser | `pf:superusers` | Full cluster admin through the built-in `cluster-admin` ClusterRole, the same access EKS gives through AmazonEKSClusterAdminPolicy. |
 | Account root user with static keys | `pf:superusers` | Full cluster admin through `cluster-admin`, as on EKS. The root ARN is listed in `principal_arns` in the `iam_login` output. |
 | Admin | `pf:admins` | Read and write the Panfactum resource inventory, including Secrets, `pods/exec` and `pods/attach`. Read-only access to RBAC, admission, API service, flow control, CRD and Kyverno cluster policy resources. |
-| Reader | `pf:readers` | Get, list and watch the Panfactum resource inventory, including Secrets, plus pod logs and metrics. |
-| RestrictedReader | `pf:restricted-readers` | The same reads as Reader, except Secrets allow list only. Kubernetes returns full Secret values on list requests, so this role can still read Secret contents. |
+| Reader | `pf:readers` | Get, list and watch the Panfactum resource inventory, except Secrets, plus pod logs and metrics. |
+| RestrictedReader | `pf:restricted-readers` | The same reads as Reader. |
 | BillingAdmin | No mapping | Kubernetes rejects the token. |
 
 ## Extra IAM principals
@@ -37,7 +37,7 @@ extra_principal_arns = {
 }
 ```
 
-Each IAM user needs an identity policy that allows `sts:GetWebIdentityToken` for the cluster audience. Without it, `iam_login.py` cannot request a token for the user. AWS sets the token `sub` claim to the requesting user ARN by default, which is the value the patch requires. This policy limits the token to the cluster audience, the 300-second lifetime and the RS256 algorithm that `iam_login.py` requests.
+Each IAM user needs an identity policy that allows `sts:GetWebIdentityToken` for the cluster audience and the `<cluster>/talos-pki` audience. Without it, `iam_login.py` cannot request a token for the user. AWS sets the token `sub` claim to the requesting user ARN by default, which is the value the patch requires. This policy limits the token to the cluster audience, the PKI audience `<cluster_name>/talos-pki`, the 300-second lifetime and the RS256 algorithm that the helpers request.
 
 ```json
 {
@@ -48,7 +48,7 @@ Each IAM user needs an identity policy that allows `sts:GetWebIdentityToken` for
       "Action": "sts:GetWebIdentityToken",
       "Resource": "*",
       "Condition": {
-        "ForAllValues:StringEquals": { "sts:IdentityTokenAudience": ["<cluster_name>"] },
+        "ForAllValues:StringEquals": { "sts:IdentityTokenAudience": ["<cluster_name>", "<cluster_name>/talos-pki"] },
         "Null": { "sts:IdentityTokenAudience": "false" },
         "NumericLessThanEquals": { "sts:DurationSeconds": 300 },
         "StringEquals": { "sts:SigningAlgorithm": "RS256" }
@@ -161,7 +161,7 @@ pf-bootstrap-talos talosconfig --role os:reader --talos-source mint
 
 ### Fetching a talosconfig signed by the PKI
 
-`--talos-source pki` works for all three roles. The helper gets an STS web identity token for the cluster audience, exactly as `iam_login.py credential` does, and logs in at `/v1/auth/<auth_path>/login` with the role `os-reader`, `os-operator` or `os-admin`. It generates an Ed25519 key with `talosctl gen key`, builds a CSR with `openssl req` (CN `talos-client`) and posts only the CSR to `/v1/<sign_mount>/sign/<role>`. The key stays in a temporary directory under the state dir, and the engine client token is never written to disk. The talosconfig `ca` is `talos_ca_certificate` and `crt` is the signed certificate plus the returned `ca_chain`.
+`--talos-source pki` works for all three roles. The helper gets an STS web identity token the way `iam_login.py credential` does, but for `iam_login.pki_audience` (`<cluster_name>/talos-pki`), and logs in at `/v1/auth/<auth_path>/login` with the role `os-reader`, `os-operator` or `os-admin`. It generates an Ed25519 key with `talosctl gen key`, builds an Ed25519 CSR whose CN is the principal ARN from the token `sub` claim (assembled in Python and signed with `openssl pkeyutl`, because `openssl req` caps a CN at 64 characters) and posts only the CSR to `/v1/<sign_mount>/sign/<role>`. The `vault_talos_pki` role signs only the CN templated from the caller's JWT entity alias, so another CN is refused with HTTP 400, and the OpenBao audit device `to-stdout` logs each sign request. The key stays in a temporary directory under the state dir, and the engine client token is never written to disk. The `vault_talos_pki` login roles accept only the PKI audience and the Kubernetes API accepts only the cluster audience, so a token that reaches the engine, or a proxy in front of it, cannot authenticate to Kubernetes. The talosconfig `ca` is `talos_ca_certificate` and `crt` is the signed certificate plus the returned `ca_chain`.
 
 The helper reads the engine from `talos_pki` (`address`, `auth_path`, `sign_mount`) in `cluster_info.talos`, and the AWS profile from `iam_profile` in `config.talos.user.yaml`. `vault_talos_pki` depends on `aws_kube_talos`, so `pf-bootstrap-talos build` cannot read its outputs. It copies an existing `talos_pki` entry into the rebuilt cluster entry and the entry is otherwise maintained by hand.
 
