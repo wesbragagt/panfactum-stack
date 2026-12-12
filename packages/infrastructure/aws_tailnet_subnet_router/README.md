@@ -20,6 +20,6 @@ The key has a 7 day deletion window and annual rotation.
 
 ## Verify
 
-Routers have no shell access path. Check the Tailscale Machines page for the hostname, tag and approved routes. If VPN access fails, inspect route acceptance on the client, the route to the resolver, the split DNS suffix and route approval. Read a router that never joins with `aws ec2 get-console-output --latest`, then reach the VPC through another router and replace the failed instance.
+Routers have no shell access path. The boot script disables and masks the preinstalled AL2023 SSM agent, so no router runs it. Check the Tailscale Machines page for the hostname, tag and approved routes. If VPN access fails, inspect route acceptance on the client, the route to the resolver, the split DNS suffix and route approval. Read a router that never joins with `aws ec2 get-console-output --latest`, then reach the VPC through another router and replace the failed instance.
 
 The launch template ignores new AMIs, so changes reach replacement instances only. Rotate the OAuth secret by updating the SOPS file and applying. The user data changes, so replace the router instance to pick it up. Validate a fresh boot before revoking the old credential.

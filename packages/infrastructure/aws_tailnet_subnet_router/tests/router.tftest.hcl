@@ -37,6 +37,14 @@ run "user_data_carries_only_ciphertext" {
     error_message = "Routers decrypt the secret at boot, user data holds no plaintext, and routers never advertise an exit node."
   }
   assert {
+    condition = alltrue([
+      for router in aws_launch_template.router :
+      strcontains(base64decode(router.user_data), "systemctl disable --now amazon-ssm-agent") &&
+      strcontains(base64decode(router.user_data), "systemctl mask amazon-ssm-agent")
+    ])
+    error_message = "Routers must disable and mask the preinstalled SSM agent at boot."
+  }
+  assert {
     condition     = aws_kms_ciphertext.oauth_secret.plaintext == null
     error_message = "The secret must be encrypted write-only so it stays out of state."
   }

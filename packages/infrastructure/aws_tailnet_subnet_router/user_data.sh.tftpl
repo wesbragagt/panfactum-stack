@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
+# NOTE: AL2023 ships the SSM agent enabled; this module allows no SSM access.
+if [[ -n "$(systemctl list-unit-files amazon-ssm-agent.service --no-legend)" ]]; then
+  systemctl disable --now amazon-ssm-agent
+  systemctl mask amazon-ssm-agent
+fi
+
 cat > /etc/sysctl.d/99-tailscale.conf <<CONF
 net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1
