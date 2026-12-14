@@ -397,10 +397,13 @@ async function dispatch(retryGroup) {
     const attempt = suiteRetry ? JSON.stringify([env.DELIVERY.toLowerCase(), retryGroup.key]) : rerun?.id;
     const retry = attempt ? createHash("sha256").update(String(attempt)).digest("hex").slice(0, 12) : "";
     const deferred = Boolean(build) || suiteRetry;
-    const name = build
-      ? build.id + (retry ? "-" + retry : "")
-      : `${doc.name}-${event.sha.slice(0, 7)}-${retry && suiteRetry ? retry : randomBytes(3).toString("hex")}`;
-    if (deferred) {
+    // NOTE: manual runs and files_override carry no delivery ID, so they stay random and always run.
+    const delivered = !build && !suiteRetry && Boolean(env.DELIVERY);
+    const suffix = delivered
+      ? createHash("sha256").update(env.DELIVERY.toLowerCase() + path).digest("hex").slice(0, 12)
+      : retry && suiteRetry ? retry : randomBytes(3).toString("hex");
+    const name = build ? build.id + (retry ? "-" + retry : "") : `${doc.name}-${event.sha.slice(0, 7)}-${suffix}`;
+    if (deferred || delivered) {
       const existing = await workflowRequest(name);
       if (existing.ok) {
         console.log(`${path}: already dispatched as ${name}`);
@@ -423,7 +426,7 @@ async function dispatch(retryGroup) {
     }
     try {
       const response = await workflowRequest(null, render(doc, path, name, checkRuns, build, origin, deferred, skipped));
-      if (response.status === 409 && deferred) {
+      if (response.status === 409 && (deferred || delivered)) {
         console.log(`${path}: already dispatched as ${name}`);
         continue;
       }

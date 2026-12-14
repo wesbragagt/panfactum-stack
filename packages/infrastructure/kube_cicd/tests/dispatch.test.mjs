@@ -90,14 +90,14 @@ function dispatch(scenario) {
       ...process.env,
       SCENARIO: scenario, SOURCE: JSON.stringify(scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: { image: "docker:28-cli", docker: true, steps: [{ run: "true" }] } },
-      } : scenario === "untrusted-repo" ? { ...source, on: { push: {} } } : ["pr", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
+      } : scenario === "untrusted-repo" ? { ...source, on: { push: {} } } : ["pr", "pr-second", "pr-nodelivery", "pr-duplicate", "pr-race", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: source.jobs.test },
       } : source), PUBLICATION: publication.id, HEAD_SHA: sha,
       DISPATCH_URL: new URL("../scripts/dispatch.mjs", import.meta.url).href,
       REPO: scenario === "untrusted-repo" ? "owner/other" : "owner/repo", REF: scenario === "wrong-ref" ? "refs/heads/untrusted" : ref,
       EVENT: scenario.startsWith("suite") ? "check_suite" : scenario.startsWith("pr") ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
       PR_NUMBER: "7", ACTION: "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
-      DELIVERY: scenario === "suite-second" ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
+      DELIVERY: scenario === "pr-nodelivery" ? "" : ["suite-second", "pr-second"].includes(scenario) ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
       BEFORE_SHA: scenario === "path" ? "b".repeat(40) : "0".repeat(40),
       ARGO_URL: "https://argo.example", NAMESPACE: "cicd", CHECK_RUN_ID: "123", SENDER: "actor", GITHUB_APP_ID: "1",
       FILES_OVERRIDE: scenario === "override" ? JSON.stringify(source) : "",
@@ -143,6 +143,16 @@ test("rejects nonmatching paths, untrusted repositories, overrides and unauthori
 test("duplicate delivery and creation race do not create a second check set", () => {
   assert.doesNotMatch(dispatch("duplicate"), /^(WORKFLOW|CHECK) /m);
   assert.doesNotMatch(dispatch("race"), /^CHECK /m);
+});
+
+test("ordinary runs are named from the delivery and file, and a redelivery creates nothing", () => {
+  const name = (scenario) => JSON.parse(dispatch(scenario).split("\n").find((line) => line.startsWith("WORKFLOW ")).slice(9)).metadata.name;
+  assert.match(name("pr"), /^pr-tests-[a-f0-9]{7}-[a-f0-9]{12}$/);
+  assert.equal(name("pr"), name("pr"));
+  assert.notEqual(name("pr"), name("pr-second"));
+  assert.notEqual(name("pr-nodelivery"), name("pr-nodelivery"));
+  assert.doesNotMatch(dispatch("pr-duplicate"), /^(WORKFLOW|CHECK) /m);
+  assert.match(dispatch("pr-race"), /already dispatched/);
 });
 
 test("authorized rerun uses the original SHA with an attempt-specific workflow", () => {

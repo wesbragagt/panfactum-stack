@@ -265,7 +265,6 @@ module "sensor" {
       check_suite_id = "body.check_suite.id"
       sender         = "body.sender.login"
       sender_type    = "body.sender.type"
-      delivery       = "headers.X-Github-Delivery.0"
     }
     } : {
     template = {
@@ -288,7 +287,7 @@ module "sensor" {
           dest = "spec.arguments.parameters.${i}.value"
           src = merge(
             { dependencyName = name, value = p == "event" ? name : "" },
-            { for k, v in { dataKey = lookup(merge({ repo = "body.repository.full_name", action = "body.action" }, fields), p, "") } : k => v if v != "" },
+            { for k, v in { dataKey = lookup(merge({ repo = "body.repository.full_name", action = "body.action", delivery = "headers.X-Github-Delivery.0" }, fields), p, "") } : k => v if v != "" },
           )
         }]
       }
