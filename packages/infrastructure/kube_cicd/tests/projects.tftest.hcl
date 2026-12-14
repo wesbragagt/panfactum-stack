@@ -47,7 +47,7 @@ variables {
     repositories = ["owner/infra"]
     argo_url     = "https://argo.example"
   }
-  repo_url = "git::https://github.com/owner/infra.git"
+  repo_url  = "git::https://github.com/owner/infra.git"
   code_repo = "github.com/owner/manual"
   projects = {
     manual = {
@@ -55,8 +55,8 @@ variables {
     }
     build-only = {
       code_repo_override = "github.com/owner/build-only"
-      build            = { image_repo = "build-only" }
-      on_event         = { enabled = true, branches = ["main", "release"], paths = ["src/**"] }
+      build              = { image_repo = "build-only" }
+      on_event           = { enabled = true, branches = ["main", "release"], paths = ["src/**"] }
     }
     deployed = {
       code_repo_override = "github.com/owner/deployed"
@@ -91,7 +91,7 @@ run "push_sensor_filters_use_on_event" {
   command = plan
 
   assert {
-    condition     = one([for filter in output.push_sensor_dependencies["build-only"].filters.data : filter.value if filter.path == "body.ref"]) == ["refs/heads/main", "refs/heads/release"]
+    condition     = one([for filter in output.push_sensor_dependencies["build-only"].filters.data : filter.value if filter.path == "body.ref"]) == ["^refs/heads/main$", "^refs/heads/release$"]
     error_message = "The Sensor must accept pushes to exactly on_event.branches"
   }
 
@@ -103,6 +103,46 @@ run "push_sensor_filters_use_on_event" {
   assert {
     condition     = output.push_sensor_dependencies["deployed"].filters.script == null
     error_message = "Empty on_event.paths must add no path script"
+  }
+}
+
+run "github_sensor_repository_filter_escaped" {
+  command = plan
+
+  variables {
+    checks = {
+      repositories = ["owner/infra.v2"]
+      argo_url     = "https://argo.example"
+    }
+  }
+
+  assert {
+    condition     = alltrue([for dependency in output.github_sensor_dependencies : jsonencode(one([for filter in dependency.filters.data : filter.value if filter.path == "body.repository.full_name"])) == jsonencode(["^owner/infra\\.v2$"])])
+    error_message = "The github Sensor must accept only the escaped, anchored repository name"
+  }
+}
+
+run "github_sensor_event_filter_anchored" {
+  command = plan
+
+  assert {
+    condition     = one([for filter in one([for dependency in output.github_sensor_dependencies : dependency if dependency.name == "pull_request"]).filters.data : filter.value if filter.path == "headers.X-Github-Event.0"]) == ["^pull_request$"]
+    error_message = "The github Sensor must match the X-Github-Event header exactly so pull_request_review does not match"
+  }
+}
+
+run "push_sensor_branch_filter_escaped" {
+  command = plan
+
+  variables {
+    projects = {
+      dotted = { build = { image_repo = "dotted" }, on_event = { enabled = true, branches = ["release-1.2"] } }
+    }
+  }
+
+  assert {
+    condition     = one([for filter in output.push_sensor_dependencies["dotted"].filters.data : filter.value if filter.path == "body.ref"]) == ["^refs/heads/release-1\\.2$"]
+    error_message = "The push Sensor must accept only the escaped, anchored branch ref"
   }
 }
 

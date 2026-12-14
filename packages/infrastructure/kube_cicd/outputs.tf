@@ -27,6 +27,11 @@ output "push_sensor_dependencies" {
   value       = local.push_dependencies
 }
 
+output "github_sensor_dependencies" {
+  description = "Event dependency (anchored data filters) of the github Sensor that receives pull request, push and check events"
+  value       = local.github_sensor_dependencies
+}
+
 output "webhook_repositories" {
   description = "Repositories (owner/name) whose GitHub webhook deliveries the EventSource accepts"
   value       = local.webhook_repositories

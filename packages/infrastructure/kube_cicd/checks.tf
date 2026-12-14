@@ -208,15 +208,9 @@ resource "kubectl_manifest" "dispatch_template" {
   force_conflicts   = true
 }
 
-module "sensor" {
-  source = "../kube_argo_sensor"
-
-  name                     = "github"
-  namespace                = module.namespace.namespace
-  vpa_enabled              = false
-  controller_nodes_enabled = false
-
-  dependencies = [for name, filters in {
+locals {
+  # NOTE: Argo Events matches data filter values as unanchored regular expressions, so every string value is escaped and anchored.
+  github_sensor_dependencies = [for name, filters in {
     pull_request = [
       { path = "body.action", type = "string", value = ["opened", "synchronize", "reopened"] },
       { path = "body.pull_request.author_association", type = "string", value = ["OWNER", "MEMBER", "COLLABORATOR"] },
@@ -228,12 +222,23 @@ module "sensor" {
     name            = name
     eventSourceName = local.event_source_name
     filters = {
-      data = concat([
+      data = [for filter in concat([
         { path = "headers.X-Github-Event.0", type = "string", value = [name] },
         { path = "body.repository.full_name", type = "string", value = var.checks.repositories },
-      ], filters)
+      ], filters) : filter.type != "string" ? filter : merge(filter, { value = [for v in filter.value : "^${replace(v, local.filter_metachars, "\\$1")}$"] })]
     }
   }]
+}
+
+module "sensor" {
+  source = "../kube_argo_sensor"
+
+  name                     = "github"
+  namespace                = module.namespace.namespace
+  vpa_enabled              = false
+  controller_nodes_enabled = false
+
+  dependencies = local.github_sensor_dependencies
 
   triggers = [for name, fields in {
     pull_request = {

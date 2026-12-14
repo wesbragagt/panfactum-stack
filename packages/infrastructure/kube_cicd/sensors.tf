@@ -1,4 +1,7 @@
 locals {
+  # NOTE: GitHub owner, repo and branch names contain "." and other regex metacharacters that must match literally.
+  filter_metachars = "/([.+*?()|\\[\\]{}^$\\\\])/"
+
   code_repos = { for key, project in var.projects : key => coalesce(project.code_repo_override, var.code_repo) }
 
   push_projects = { for key, project in var.projects : key => project if project.on_event.enabled }
@@ -7,11 +10,11 @@ locals {
     name            = "push"
     eventSourceName = local.event_source_name
     filters = {
-      data = [
+      data = [for filter in [
         { path = "headers.X-Github-Event.0", type = "string", value = ["push"] },
         { path = "body.repository.full_name", type = "string", value = [trimprefix(local.code_repos[key], "github.com/")] },
         { path = "body.ref", type = "string", value = [for branch in project.on_event.branches : "refs/heads/${branch}"] },
-      ]
+      ] : merge(filter, { value = [for v in filter.value : "^${replace(v, local.filter_metachars, "\\$1")}$"] })]
       # NOTE: Argo Events exposes the webhook payload as event.body; the script filter ANDs with the data filters.
       script = length(project.on_event.paths) > 0 ? join("\n", [
         file("${path.module}/is_modified.lua"),
