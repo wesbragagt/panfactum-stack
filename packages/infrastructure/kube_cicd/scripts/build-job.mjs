@@ -55,8 +55,9 @@ async function start(kind, { account, token }) {
       containers: [{
         name: "main",
         image: config.image,
-        // NOTE: the devShell image has no /tmp.
-        command: ["sh", "-ec", "mkdir -p -m 1777 /tmp && touch /tmp/ready && exec sleep 2700"],
+        // NOTE: the devShell image has no /tmp or /var/tmp, which skopeo uses for archives, and no containers policy.json,
+        // which skopeo requires. The policy accepts any image because the pod only copies the archive it built itself.
+        command: ["sh", "-ec", `mkdir -p -m 1777 /tmp /var/tmp /etc/containers && printf '%s' '{"default":[{"type":"insecureAcceptAnything"}]}' > /etc/containers/policy.json && touch /tmp/ready && exec sleep 2700`],
         env: [
           value("PATH", config.path),
           value("HOME", "/tmp"),

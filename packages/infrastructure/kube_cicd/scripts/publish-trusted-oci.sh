@@ -42,7 +42,7 @@ pod=$(jq -n --arg namespace "$namespace" --arg account "$account" --arg image "$
       containers: [{
         name: "publisher",
         image: $image,
-        command: ["sh", "-ec", "mkdir -p -m 1777 /tmp && touch /tmp/ready && exec sleep 900"],
+        command: ["sh", "-ec", "mkdir -p -m 1777 /tmp /var/tmp && touch /tmp/ready && exec sleep 900"],
         env: [{name: "AWS_EC2_METADATA_DISABLED", value: "true"}, {name: "HOME", value: "/tmp"}, {name: "TMPDIR", value: "/tmp"}],
         readinessProbe: {exec: {command: ["test", "-f", "/tmp/ready"]}, periodSeconds: 2},
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
@@ -91,16 +91,16 @@ kube exec -i "$pod" -c publisher -- sh -ec '
 
   source="oci-archive:$scratch/image.oci"
   destination="docker://$repo:$tag"
-  skopeo inspect --raw "$source" > "$scratch/source.json"
-  skopeo copy --all --preserve-digests --dest-authfile "$auth" "$source" "$destination"
-  skopeo inspect --raw --authfile "$auth" "$destination" > "$scratch/destination.json"
+  skopeo --insecure-policy inspect --raw "$source" > "$scratch/source.json"
+  skopeo --insecure-policy copy --all --preserve-digests --dest-authfile "$auth" "$source" "$destination"
+  skopeo --insecure-policy inspect --raw --authfile "$auth" "$destination" > "$scratch/destination.json"
   cmp "$scratch/source.json" "$scratch/destination.json"
   index_digest="sha256:$(sha256sum "$scratch/destination.json" | cut -d" " -f1)"
   printf "Published %s:%s %s\n" "$repo" "$tag" "$index_digest"
 
   jq -er '\''.manifests[] | select(.platform.os == "linux") | [.platform.architecture, .digest] | @tsv'\'' "$scratch/destination.json" > "$scratch/platforms"
   while read -r arch digest; do
-    skopeo inspect --raw --authfile "$auth" "docker://$repo@$digest" > "$scratch/platform.json"
+    skopeo --insecure-policy inspect --raw --authfile "$auth" "docker://$repo@$digest" > "$scratch/platform.json"
     actual="sha256:$(sha256sum "$scratch/platform.json" | cut -d" " -f1)"
     test "$actual" = "$digest"
     printf "Verified linux/%s %s\n" "$arch" "$actual"
