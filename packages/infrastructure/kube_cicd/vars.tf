@@ -184,3 +184,12 @@ variable "deploys" {
     error_message = "slack needs a channel and at least one approver user ID such as U0123ABCD."
   }
 }
+
+variable "argo_controller_service_account" {
+  description = "Argo Workflows controller ServiceAccount from kube_argo; only it may create pods that run as a tf-runner identity"
+  type = object({
+    namespace = optional(string, "argo")
+    name      = optional(string, "argo-controller")
+  })
+  default = {}
+}

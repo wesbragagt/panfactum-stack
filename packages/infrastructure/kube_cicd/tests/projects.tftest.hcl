@@ -277,7 +277,7 @@ run "tf_runner_absent_without_deploys" {
   command = plan
 
   assert {
-    condition     = length(kubernetes_service_account.tf_runner) + length(kubernetes_cluster_role_binding.tf_runner) + length(vault_kubernetes_auth_backend_role.tf_runner) + length(module.tf_runner_workflow_identity) == 0
+    condition     = length(kubernetes_service_account.tf_runner) + length(kubernetes_cluster_role_binding.tf_runner) + length(vault_kubernetes_auth_backend_role.tf_runner) + length(module.tf_runner_workflow_identity) + length(kubectl_manifest.workflow_identity_admission) + length(kubectl_manifest.workflow_identity_admission_binding) == 0
     error_message = "The tf-runner identity must not exist without deploys"
   }
 }
@@ -302,6 +302,26 @@ run "tf_runner_with_deploys" {
   assert {
     condition     = kubernetes_cluster_role_binding.tf_runner[0].role_ref[0].name == "cluster-admin"
     error_message = "The runner must bind cluster-admin"
+  }
+}
+
+run "workflow_identity_admission_pairs" {
+  command = plan
+
+  variables {
+    deploys = { example = { tf_apply_dir = "environments/prod/us-east-2/example" } }
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.workflow_identity_admission_binding[0].yaml_body).spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == var.namespace
+    error_message = "The workflow identity policy must bind to the module namespace"
+  }
+
+  assert {
+    condition = contains(jsondecode(one([
+      for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "pairs"
+    ])), { serviceAccount = "tf-runner", templatePrefix = "tf-apply-" })
+    error_message = "The policy must restrict tf-runner to tf-apply-<key> WorkflowTemplates"
   }
 }
 

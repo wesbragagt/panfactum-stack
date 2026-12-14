@@ -132,6 +132,8 @@ Submit with a full commit SHA. A branch name or an empty value fails the clone s
 argo submit -n cicd --from workflowtemplate/tf-apply-<key> -p git_sha=$(git rev-parse origin/main) --watch
 ```
 
+ValidatingAdmissionPolicy `<namespace>-workflow-identities` keeps `tf-runner` to these runs. A Workflow that names `tf-runner` in a service account field or `podSpecPatch`, or whose name or template reference starts with `tf-apply-`, must reference a namespaced `tf-apply-<key>` WorkflowTemplate and set only `arguments` (plus `shutdown` and `suspend` from stop and suspend). Pods running as `tf-runner` must be created by the Argo controller for a `tf-apply-*` Workflow, so `{{...}}` parameters or inline templates that resolve to `tf-runner` fail at pod creation. Options such as `--entrypoint` or `--serviceaccount` on `argo submit` are denied.
+
 Review the `plan` step logs and the `approve` node's `plan_summary`, then approve or reject.
 
 Approve in the Argo UI with Resume. Through the Argo server, Argo 3.5 and later label the Workflow with `workflows.argoproj.io/actor`, `actor-email`, `actor-preferred-username` and `action`. The `argo` CLI without `ARGO_SERVER` talks to Kubernetes directly and adds no actor labels, so record the approver on the node first:
