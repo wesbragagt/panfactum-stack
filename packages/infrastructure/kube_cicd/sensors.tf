@@ -1,4 +1,6 @@
 locals {
+  code_repos = { for key, project in var.projects : key => coalesce(project.code_repo_override, var.code_repo) }
+
   push_projects = { for key, project in var.projects : key => project if length(project.trigger_branches) > 0 }
 
   # NOTE: a rollout project builds and deploys in one workflow; a build-only project runs its build template directly.
@@ -9,7 +11,7 @@ locals {
 
   webhook_repositories = distinct(concat(
     var.checks.repositories,
-    [for project in var.projects : trimprefix(project.code_repo, "github.com/")],
+    [for repo in values(local.code_repos) : trimprefix(repo, "github.com/")],
   ))
 }
 
@@ -28,7 +30,7 @@ module "push_sensor" {
     filters = {
       data = [
         { path = "headers.X-Github-Event.0", type = "string", value = ["push"] },
-        { path = "body.repository.full_name", type = "string", value = [trimprefix(each.value.code_repo, "github.com/")] },
+        { path = "body.repository.full_name", type = "string", value = [trimprefix(local.code_repos[each.key], "github.com/")] },
         { path = "body.ref", type = "string", value = [for branch in each.value.trigger_branches : "refs/heads/${branch}"] },
       ]
       # NOTE: Argo Events exposes the webhook payload as event.body; the script filter ANDs with the data filters.

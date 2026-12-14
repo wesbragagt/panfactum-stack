@@ -48,21 +48,21 @@ variables {
     argo_url     = "https://argo.example"
   }
   repo_url = "git::https://github.com/owner/infra.git"
+  code_repo = "github.com/owner/manual"
   projects = {
     manual = {
-      code_repo = "github.com/owner/manual"
-      build     = { image_repo = "manual" }
+      build = { image_repo = "manual" }
     }
     build-only = {
-      code_repo        = "github.com/owner/build-only"
+      code_repo_override = "github.com/owner/build-only"
       build            = { image_repo = "build-only" }
       trigger_branches = ["main"]
       trigger_paths    = ["src/**"]
     }
     deployed = {
-      code_repo        = "github.com/owner/deployed"
-      build            = { image_repo = "deployed" }
-      trigger_branches = ["main"]
+      code_repo_override = "github.com/owner/deployed"
+      build              = { image_repo = "deployed" }
+      trigger_branches   = ["main"]
       rollout = {
         target_namespace = "deployed"
         deployments      = [{ name = "web", container = "web" }]
@@ -128,19 +128,62 @@ run "webhook_repositories_deduplicated" {
   }
 }
 
-run "rejects_non_github_code_repo" {
+run "override_wins_over_global_code_repo" {
+  command = plan
+
+  variables {
+    code_repo = "github.com/owner/shared"
+    projects = {
+      shared = { build = { image_repo = "shared" } }
+      other = {
+        code_repo_override = "github.com/owner/other"
+        build              = { image_repo = "other" }
+      }
+    }
+  }
+
+  assert {
+    condition     = toset(output.webhook_repositories) == toset(["owner/infra", "owner/shared", "owner/other"])
+    error_message = "A project uses code_repo_override when set and the global code_repo otherwise"
+  }
+}
+
+run "rejects_project_without_any_code_repo" {
+  command = plan
+
+  variables {
+    code_repo = null
+    projects = {
+      orphan = { build = { image_repo = "orphan" } }
+    }
+  }
+
+  expect_failures = [var.projects]
+}
+
+run "rejects_non_github_code_repo_override" {
   command = plan
 
   variables {
     projects = {
       bad = {
-        code_repo = "gitlab.com/owner/bad"
-        build     = { image_repo = "bad" }
+        code_repo_override = "gitlab.com/owner/bad"
+        build              = { image_repo = "bad" }
       }
     }
   }
 
   expect_failures = [var.projects]
+}
+
+run "rejects_non_github_global_code_repo" {
+  command = plan
+
+  variables {
+    code_repo = "gitlab.com/owner/bad"
+  }
+
+  expect_failures = [var.code_repo]
 }
 
 run "tf_runner_absent_without_deploys" {

@@ -22,12 +22,13 @@ Each project can add these fields to its `build` and `ecr` settings:
 2. `trigger_paths`: globs matched by `is_modified.lua` against the changed files. Empty means every push triggers.
 3. `rollout`: adds WorkflowTemplate `build-deploy-<key>` (build, then `kubectl set image` to `<registry>/<image_repo>:<sha>` through `../wf_kubectl_rollout`) and makes the Sensor submit it. A mutex per project applies rollouts in push order. Without `rollout` the Sensor submits `build-<key>`.
 
-`code_repo` must be `github.com/<owner>/<name>`. Its repository is added to the EventSource repositories, and the project repository must also send `push` events to the webhook.
+`code_repo` sets the repository every project builds, as `github.com/<owner>/<name>`. A project that builds a different repository sets `code_repo_override` instead. Each project must resolve to a repository, and every repository is added to the EventSource repositories. An override repository must be in the same GitHub App installation and send `push` events; the App webhook covers installed repositories.
 
 ```hcl
+code_repo = "github.com/example/hello-world"
+
 projects = {
   hello-world = {
-    code_repo        = "github.com/example/hello-world"
     build            = { image_repo = "example/hello-world" }
     trigger_branches = ["main"]
     trigger_paths    = ["src/**", "Dockerfile"]
@@ -35,6 +36,10 @@ projects = {
       target_namespace = "hello-world"
       deployments      = [{ name = "hello-world", container = "app" }]
     }
+  }
+  worker = {
+    code_repo_override = "github.com/example/worker"
+    build              = { image_repo = "example/worker" }
   }
 }
 ```

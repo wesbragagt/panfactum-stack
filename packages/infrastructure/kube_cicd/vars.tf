@@ -54,11 +54,22 @@ variable "checks" {
   }
 }
 
+variable "code_repo" {
+  description = "Repository projects build from by default, github.com/<owner>/<name> with no protocol prefix. A project builds another repository through code_repo_override."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.code_repo == null || can(regex("^github\\.com/[^/]+/[^/]+$", var.code_repo))
+    error_message = "code_repo must be github.com/<owner>/<name>."
+  }
+}
+
 variable "projects" {
   description = "Projects to build. Each project owns its ECR repository and a BuildKit build WorkflowTemplate. trigger_branches adds a push Sensor, and rollout adds a build then kubectl rollout WorkflowTemplate."
   default     = {}
   type = map(object({
-    code_repo = string # github.com/<owner>/<name>, no protocol prefix, e.g. github.com/example/hello-world
+    code_repo_override = optional(string) # github.com/<owner>/<name>; builds this repository instead of code_repo
     build = object({
       image_repo         = string # ECR repository name created for this project
       git_ref            = optional(string, "main")
@@ -104,8 +115,13 @@ variable "projects" {
   }))
 
   validation {
-    condition     = alltrue([for project in values(var.projects) : can(regex("^github\\.com/[^/]+/[^/]+$", project.code_repo))])
-    error_message = "Each code_repo must be github.com/<owner>/<name>."
+    condition     = alltrue([for project in values(var.projects) : project.code_repo_override == null || can(regex("^github\\.com/[^/]+/[^/]+$", project.code_repo_override))])
+    error_message = "Each code_repo_override must be github.com/<owner>/<name>."
+  }
+
+  validation {
+    condition     = alltrue([for project in values(var.projects) : project.code_repo_override != null || var.code_repo != null])
+    error_message = "Set code_repo, or code_repo_override on every project that lacks it."
   }
 }
 

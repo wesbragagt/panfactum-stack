@@ -89,7 +89,7 @@ module "build" {
   namespace                  = module.namespace.namespace
   pull_through_cache_enabled = var.pull_through_cache_enabled
 
-  code_repo              = each.value.code_repo
+  code_repo              = local.code_repos[each.key]
   git_ref                = each.value.build.git_ref
   github_app_secret_name = local.github_app_secret_name
   oidc_provider          = var.oidc_provider
