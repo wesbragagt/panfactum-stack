@@ -239,7 +239,37 @@ locals {
     automountServiceAccountToken = true
   })
 
-  templates = [for template in var.templates :
+  /************************************************
+  * OOM Retries
+  ************************************************/
+
+  oom_retry_resources = var.oom_retry == null ? {} : {
+    for i, template in var.templates : i => lookup(template["container"], "resources", local.container_defaults.resources)
+    if contains(keys(template), "container") && !contains(keys(template), "podSpecPatch")
+  }
+
+  oom_retry_memory_mi = { for i, resources in local.oom_retry_resources : i => {
+    for kind, values in resources : kind => try(
+      tonumber(regex("^([0-9]+)(Mi|Gi)$", values.memory)[0]) * (endswith(values.memory, "Gi") ? 1024 : 1),
+      null
+    ) if try(values.memory, null) != null
+  } }
+
+  # NOTE: Argo sets `retries` as a string, so the expression casts it before comparing attempts.
+  oom_retry_pod_spec_patches = { for i, resources in local.oom_retry_resources : i => yamlencode({
+    containers = [{
+      name = "main"
+      resources = { for kind, values in resources : kind => merge(values, lookup(local.oom_retry_memory_mi[i], kind, null) != null ? {
+        memory = format(
+          "{{=%s'%sMi'}}",
+          join("", [for attempt in range(var.oom_retry.max_retries) : "sprig.int(retries) == ${attempt} ? '${ceil(local.oom_retry_memory_mi[i][kind] * pow(var.oom_retry.growth_factor, attempt))}Mi' : "]),
+          ceil(local.oom_retry_memory_mi[i][kind] * pow(var.oom_retry.growth_factor, var.oom_retry.max_retries))
+        )
+      } : {}) }
+    }]
+  }) }
+
+  templates = [for i, template in var.templates :
     { for k, v in merge(
       template,
       {
@@ -302,7 +332,7 @@ locals {
 
         # Resource templates seem to keep OOMing so we need to patch the pods to up the memory
         podSpecPatch = lookup(template, "podSpecPatch",
-          contains(keys(template), "resource") ? local.resourcePodSpecPatch : null
+          contains(keys(template), "resource") ? local.resourcePodSpecPatch : lookup(local.oom_retry_pod_spec_patches, i, null)
         )
 
         # These need to be set here in order for them to show up on in a templateRef reference to the template;
@@ -405,9 +435,10 @@ locals {
         factor      = 2
         maxDuration = "${var.retry_backoff_max_duration_seconds}s"
       }
-      limit       = var.retry_max_attempts
+      limit       = var.oom_retry == null ? var.retry_max_attempts : var.oom_retry.max_retries
       retryPolicy = var.retry_policy
-      expression  = var.retry_expression
+      # NOTE: The exit code guards against log messages that mention OOMKilled. Spot pod deletions must still retry.
+      expression = var.oom_retry == null ? var.retry_expression : "(lastRetry.exitCode == '137' && lastRetry.message matches 'OOMKilled') || lastRetry.message matches 'pod deleted'"
     } : k => v if v != null }
     schedulerName = module.util.scheduler_name
     securityContext = { for k, v in {

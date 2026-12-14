@@ -16,6 +16,11 @@ output "service_account_name" {
 output "workflow_spec" {
   description = "The specification for the Workflow"
   value       = local.workflow_spec
+
+  precondition {
+    condition     = alltrue([for mi in values(local.oom_retry_memory_mi) : alltrue([for v in values(mi) : v != null])])
+    error_message = "oom_retry needs container memory requests and limits in whole Mi or Gi, such as 512Mi or 2Gi."
+  }
 }
 
 output "name" {

@@ -279,6 +279,30 @@ variable "retry_policy" {
   }
 }
 
+variable "oom_retry" {
+  description = "When set, retries a node only after an OOMKill or a deleted pod, and multiplies the memory request and limit of each container template by growth_factor on every retry. Replaces retry_max_attempts. Container memory must be set in Mi or Gi."
+  type = object({
+    max_retries   = optional(number, 3)
+    growth_factor = optional(number, 1.5)
+  })
+  default = null
+
+  validation {
+    condition     = try(var.oom_retry.max_retries >= 1 && floor(var.oom_retry.max_retries) == var.oom_retry.max_retries, true)
+    error_message = "oom_retry.max_retries must be a whole number, 1 or greater."
+  }
+
+  validation {
+    condition     = try(var.oom_retry.growth_factor > 1, true)
+    error_message = "oom_retry.growth_factor must be greater than 1, or retries repeat or shrink the memory that was OOMKilled."
+  }
+
+  validation {
+    condition     = var.oom_retry == null || (var.retry_expression == null && var.retry_policy == "Always")
+    error_message = "oom_retry sets its own retry expression and needs retry_policy Always, because an OOMKill fails a node and a deleted pod errors it."
+  }
+}
+
 variable "delete_artifacts_on_deletion" {
   description = "Change the default behavior to delete artifacts on workflow deletion"
   type        = bool
