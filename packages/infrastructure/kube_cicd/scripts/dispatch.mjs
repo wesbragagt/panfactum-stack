@@ -273,6 +273,7 @@ function render(doc, file, name, checkRuns, build, origin, deferred = Boolean(bu
           return [{
             name: `job-${job}`,
             ...(spec.build ? buildStep() : spec.docker ? dockerStep(job, input) : {
+              metadata: { labels: { "cicd.homelab/isolated-job": "true" } },
               nodeSelector: { "kubernetes.io/arch": "amd64", "karpenter.sh/nodepool": "kata-cicd" },
               tolerations: [{ key: "workflow", operator: "Equal", value: "true", effect: "NoSchedule" }],
               podSpecPatch: JSON.stringify({ runtimeClassName: "kata" }),

@@ -153,6 +153,8 @@ test("ordinary PR jobs retain their checkout and Kata runner without publication
   assert.equal(workflow.spec.templates.some(({ name }) => name === "register-checks"), false);
   const job = workflow.spec.templates.find(({ name }) => name === "job-test");
   assert.equal(JSON.parse(job.podSpecPatch).runtimeClassName, "kata");
+  assert.equal(job.metadata.labels["cicd.homelab/isolated-job"], "true");
+  assert.equal(workflow.spec.podMetadata.labels, undefined);
   assert.equal(job.initContainers[0].env.find(({ name }) => name === "GITHUB_REF").value, "refs/pull/7/head");
   assert.doesNotMatch(JSON.stringify(job.container.env), /BUILD_CONFIG|AWS_ROLE_ARN|GITHUB_APP_PRIVATE_KEY/);
 });

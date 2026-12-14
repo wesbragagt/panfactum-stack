@@ -490,3 +490,20 @@ run "rejects_unanchorable_slack_user_id" {
 
   expect_failures = [var.deploys]
 }
+
+run "pr_job_egress_excludes_internal_ranges" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for cidr in ["10.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10"] :
+      contains(one([for rule in yamldecode(kubectl_manifest.isolate_pr_jobs.yaml_body).spec.egress : rule.toCIDRSet[0].except if try(rule.toCIDRSet, null) != null]), cidr)
+    ])
+    error_message = "PR job egress must exclude private, metadata and CGNAT ranges"
+  }
+
+  assert {
+    condition     = length([for rule in yamldecode(kubectl_manifest.isolate_pr_jobs.yaml_body).spec.egress : rule if try(rule.toCIDRSet, null) != null && [for p in rule.toPorts : p.ports[0].port] != ["443"]]) == 0
+    error_message = "Only TCP 443 may be allowed to public addresses"
+  }
+}
