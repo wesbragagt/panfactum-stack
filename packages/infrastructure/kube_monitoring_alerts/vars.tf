@@ -37,7 +37,7 @@ variable "contact_points" {
   }
 
   validation {
-    condition     = alltrue([for contact_point in var.contact_points : contact_point.slack == null || (contact_point.slack.url != null ? contact_point.slack.token == null && contact_point.slack.recipient == null : contact_point.slack.token != null && contact_point.slack.recipient != null)])
+    condition     = alltrue([for contact_point in var.contact_points : contact_point.slack == null ? true : contact_point.slack.url != null ? contact_point.slack.token == null && contact_point.slack.recipient == null : contact_point.slack.token != null && contact_point.slack.recipient != null])
     error_message = "Slack needs either an incoming webhook url, or a bot token with a recipient channel, not both."
   }
 }
