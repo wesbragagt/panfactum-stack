@@ -28,6 +28,7 @@ locals {
   # ttyd JSON-parses each value, so a font list must be a JSON string or it stops at the first name.
   ttyd_options = {
     fontSize   = "15"
+    lineHeight = "1.2"
     fontFamily = jsonencode("JetBrainsMono Nerd Font Mono, JetBrains Mono, Menlo, Consolas, DejaVu Sans Mono, monospace")
     theme = jsonencode({
       background  = "#1e1e2e", foreground = "#cdd6f4", cursor = "#f5e0dc", selectionBackground = "#585b70",

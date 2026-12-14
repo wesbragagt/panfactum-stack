@@ -46,7 +46,7 @@ dir=$(mktemp -d) && mkfifo "$dir/raw"
 # Background jobs of a non-interactive sh ignore SIGINT, so Ctrl-C only pauses less and the stream keeps running.
 kubectl logs --follow --tail=500 --context "$1" -n "$2" $sel "$3" > "$dir/raw" 2>&1 &
 k=$!
-/tools/hl -P -c < "$dir/raw" > "$dir/log" &
+/tools/hl -P -c -x always -e -t %T.%3N < "$dir/raw" > "$dir/log" &
 h=$!
 # k9s shares this process group, so a Ctrl-C SIGINT would also quit k9s; less reads Ctrl-C as its stop-follow key instead.
 term=$(stty -g)
