@@ -88,14 +88,13 @@ resource "kubernetes_role" "sensor" {
     name      = "${var.name}-sensor"
     namespace = var.namespace
   }
-  rule {
-    api_groups = ["argoproj.io"]
-    resources = [
-      "workflows",
-      "workflowtemplates",
-      "clusterworkflowtemplates"
-    ]
-    verbs = ["*"]
+  dynamic "rule" {
+    for_each = var.rbac_rules
+    content {
+      api_groups = rule.value.api_groups
+      resources  = rule.value.resources
+      verbs      = rule.value.verbs
+    }
   }
 }
 

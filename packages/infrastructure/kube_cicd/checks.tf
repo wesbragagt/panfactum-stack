@@ -239,6 +239,7 @@ module "sensor" {
   namespace                = module.namespace.namespace
   vpa_enabled              = false
   controller_nodes_enabled = false
+  rbac_rules               = local.sensor_rbac_rules
 
   dependencies = local.github_sensor_dependencies
 

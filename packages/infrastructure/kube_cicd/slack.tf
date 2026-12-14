@@ -176,6 +176,7 @@ module "slack_sensor" {
   namespace                = module.namespace.namespace
   vpa_enabled              = false
   controller_nodes_enabled = false
+  rbac_rules               = local.sensor_rbac_rules
 
   dependencies = values(local.slack_sensor_dependencies)
 

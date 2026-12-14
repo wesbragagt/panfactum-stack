@@ -2,6 +2,12 @@ locals {
   # NOTE: GitHub owner, repo and branch names contain "." and other regex metacharacters that must match literally.
   filter_metachars = "/([.+*?()|\\[\\]{}^$\\\\])/"
 
+  # NOTE: the trigger runs `argo submit`, which gets the referenced WorkflowTemplate, then lists the Workflow it created.
+  sensor_rbac_rules = [
+    { api_groups = ["argoproj.io"], resources = ["workflows"], verbs = ["create", "list"] },
+    { api_groups = ["argoproj.io"], resources = ["workflowtemplates"], verbs = ["get"] },
+  ]
+
   code_repos = { for key, project in var.projects : key => coalesce(project.code_repo_override, var.code_repo) }
 
   push_projects = { for key, project in var.projects : key => project if project.on_event.enabled }
@@ -44,6 +50,7 @@ module "push_sensor" {
   namespace                = module.namespace.namespace
   vpa_enabled              = false
   controller_nodes_enabled = false
+  rbac_rules               = local.sensor_rbac_rules
 
   dependencies = [local.push_dependencies[each.key]]
 

@@ -193,3 +193,18 @@ variable "argo_controller_service_account" {
   })
   default = {}
 }
+
+variable "argo_events_controller_service_account" {
+  description = "Argo Events controller ServiceAccount from kube_argo; besides the Terraform applier, only it may change Sensors, to write their status and finalizers"
+  type = object({
+    namespace = optional(string, "argo")
+    name      = optional(string, "argo-events-controller-manager")
+  })
+  default = {}
+}
+
+variable "terraform_applier" {
+  description = "Kubernetes username that applies this module, from `kubectl auth whoami`. With deploys set, only it may change the tf-apply WorkflowTemplates, the Sensors and the script ConfigMaps that tf-runner pods mount."
+  type        = string
+  default     = null
+}

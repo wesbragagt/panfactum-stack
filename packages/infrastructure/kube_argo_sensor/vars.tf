@@ -20,6 +20,20 @@ variable "event_bus_name" {
   default     = "default"
 }
 
+variable "rbac_rules" {
+  description = "Rules for the Sensor's Role. The default lets the Sensor manage Workflows and WorkflowTemplates."
+  type = list(object({
+    api_groups = list(string)
+    resources  = list(string)
+    verbs      = list(string)
+  }))
+  default = [{
+    api_groups = ["argoproj.io"]
+    resources  = ["workflows", "workflowtemplates", "clusterworkflowtemplates"]
+    verbs      = ["*"]
+  }]
+}
+
 variable "dependencies" {
   description = "A list of events that can activate triggers on the sensor"
   type = list(object({

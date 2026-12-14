@@ -33,6 +33,7 @@ mock_provider "vault" {}
 variables {
   kube_api_server     = "https://kube.example"
   kube_config_context = "test"
+  terraform_applier   = "aws:arn:aws:iam::123456789012:root"
   oidc_provider = {
     arn        = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
     issuer_url = "https://oidc.example"
@@ -287,7 +288,7 @@ run "tf_runner_absent_without_deploys" {
   command = plan
 
   assert {
-    condition     = length(kubernetes_service_account.tf_runner) + length(kubernetes_cluster_role_binding.tf_runner) + length(vault_kubernetes_auth_backend_role.tf_runner) + length(module.tf_runner_workflow_identity) + length(kubectl_manifest.workflow_identity_admission) + length(kubectl_manifest.workflow_identity_admission_binding) == 0
+    condition     = length(kubernetes_service_account.tf_runner) + length(kubernetes_cluster_role_binding.tf_runner) + length(vault_kubernetes_auth_backend_role.tf_runner) + length(module.tf_runner_workflow_identity) + length(kubectl_manifest.workflow_identity_admission) + length(kubectl_manifest.workflow_identity_admission_binding) + length(kubectl_manifest.identity_input_admission) + length(kubectl_manifest.identity_input_admission_binding) == 0
     error_message = "The tf-runner identity must not exist without deploys"
   }
 }
@@ -332,6 +333,89 @@ run "workflow_identity_admission_pairs" {
       for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "pairs"
     ])), { serviceAccount = "tf-runner", templatePrefix = "tf-apply-" })
     error_message = "The policy must restrict tf-runner to tf-apply-<key> WorkflowTemplates"
+  }
+}
+
+run "identity_input_admission_rules" {
+  command = plan
+
+  variables {
+    deploys = { example = { tf_apply_dir = "environments/prod/us-east-2/example" } }
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.identity_input_admission_binding[0].yaml_body).spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == var.namespace
+    error_message = "The identity input policy must bind to the module namespace"
+  }
+
+  assert {
+    condition = toset(flatten([
+      for r in yamldecode(kubectl_manifest.identity_input_admission[0].yaml_body).spec.matchConstraints.resourceRules : r.resourceNames if contains(r.resources, "configmaps")
+      ])) == toset([
+      for v in yamldecode(kubectl_manifest.tf_apply["example"].yaml_body).spec.volumes : v.configMap.name if can(v.configMap)
+    ])
+    error_message = "The policy must guard exactly the ConfigMaps mounted into tf-apply pods"
+  }
+
+  assert {
+    condition = length(setintersection(
+      toset(flatten([
+        for r in yamldecode(kubectl_manifest.identity_input_admission[0].yaml_body).spec.matchConstraints.resourceRules :
+        [for res in r.resources : "${res}:${join(",", sort(r.operations))}"]
+      ])),
+      ["workflowtemplates:CREATE,DELETE,UPDATE", "sensors:CREATE,DELETE,UPDATE", "secrets:CREATE,UPDATE"],
+    )) == 3
+    error_message = "The policy must match writes of WorkflowTemplates, Sensors and Secrets"
+  }
+
+  assert {
+    condition = alltrue([for res in ["workflowtemplates", "sensors", "configmaps", "secrets"] : length([
+      for v in yamldecode(kubectl_manifest.identity_input_admission[0].yaml_body).spec.validations : v if strcontains(v.expression, "request.resource.resource != '${res}'")
+    ]) == 1])
+    error_message = "Each guarded kind must have its own validation"
+  }
+
+  assert {
+    condition = jsondecode(one([
+      for v in yamldecode(kubectl_manifest.identity_input_admission[0].yaml_body).spec.variables : v.expression if v.name == "pairs"
+      ])) == jsondecode(one([
+      for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "pairs"
+    ]))
+    error_message = "Both identity policies must protect the same identity pairs"
+  }
+
+  assert {
+    condition = jsondecode(one([
+      for v in yamldecode(kubectl_manifest.identity_input_admission[0].yaml_body).spec.variables : v.expression if v.name == "applier"
+    ])) == var.terraform_applier
+    error_message = "The policy must exempt only the Terraform applier"
+  }
+}
+
+run "identity_input_admission_requires_applier" {
+  command = plan
+
+  variables {
+    deploys           = { example = { tf_apply_dir = "environments/prod/us-east-2/example" } }
+    terraform_applier = null
+  }
+
+  expect_failures = [kubectl_manifest.identity_input_admission]
+}
+
+run "sensor_roles_cannot_write_workflow_templates" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for r in local.sensor_rbac_rules : length(setintersection(r.resources, ["workflowtemplates", "clusterworkflowtemplates"])) == 0 || length(setsubtract(r.verbs, ["get", "list", "watch"])) == 0
+    ])
+    error_message = "Sensors may only read WorkflowTemplates"
+  }
+
+  assert {
+    condition     = alltrue([for r in local.sensor_rbac_rules : !contains(r.verbs, "*") && !contains(r.resources, "*")])
+    error_message = "Sensor roles must not use wildcards"
   }
 }
 

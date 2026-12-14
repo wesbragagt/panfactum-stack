@@ -58,6 +58,10 @@ resource "vault_kubernetes_auth_backend_role" "tf_runner" {
   token_bound_cidrs                = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 }
 
+locals {
+  workflow_identity_pairs = [for sa in kubernetes_service_account.tf_runner : { serviceAccount = sa.metadata[0].name, templatePrefix = "tf-apply-" }]
+}
+
 # NOTE: Workflow spec fields accept {{...}} parameters and nested inline templates, so a Workflow scan alone can miss
 # tf-runner. The pod rule is the backstop: only the Argo controller may create a tf-runner pod, for a tf-apply-* Workflow.
 resource "kubectl_manifest" "workflow_identity_admission" {
@@ -79,7 +83,7 @@ resource "kubectl_manifest" "workflow_identity_admission" {
       variables = [
         {
           name       = "pairs"
-          expression = jsonencode([{ serviceAccount = kubernetes_service_account.tf_runner[0].metadata[0].name, templatePrefix = "tf-apply-" }])
+          expression = jsonencode(local.workflow_identity_pairs)
         },
         {
           name       = "controller"
@@ -143,6 +147,93 @@ resource "kubectl_manifest" "workflow_identity_admission_binding" {
     metadata   = { name = "${var.namespace}-workflow-identities" }
     spec = {
       policyName        = kubectl_manifest.workflow_identity_admission[0].name
+      validationActions = ["Deny"]
+      matchResources = {
+        namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = module.namespace.namespace } }
+      }
+    }
+  })
+}
+
+# NOTE: tf-runner pods run code from their WorkflowTemplate and mounted ConfigMaps, and Sensors submit Workflows as
+# their own ServiceAccount, so a writer of any of these could run code as tf-runner.
+resource "kubectl_manifest" "identity_input_admission" {
+  count = length(var.deploys) > 0 ? 1 : 0
+
+  yaml_body = yamlencode({
+    apiVersion = "admissionregistration.k8s.io/v1"
+    kind       = "ValidatingAdmissionPolicy"
+    metadata   = { name = "${var.namespace}-identity-inputs" }
+    spec = {
+      failurePolicy = "Fail"
+      matchConstraints = {
+        resourceRules = [
+          { apiGroups = ["argoproj.io"], apiVersions = ["v1alpha1"], operations = ["CREATE", "UPDATE", "DELETE"], resources = ["workflowtemplates", "sensors"] },
+          {
+            apiGroups     = [""]
+            apiVersions   = ["v1"]
+            operations    = ["CREATE", "UPDATE", "DELETE"]
+            resources     = ["configmaps"]
+            resourceNames = [kubernetes_config_map.tf_apply_scripts[0].metadata[0].name, kubernetes_config_map.scripts.metadata[0].name]
+          },
+          { apiGroups = [""], apiVersions = ["v1"], operations = ["CREATE", "UPDATE"], resources = ["secrets"] },
+        ]
+      }
+      variables = [
+        { name = "pairs", expression = jsonencode(local.workflow_identity_pairs) },
+        { name = "applier", expression = jsonencode(var.terraform_applier) },
+        { name = "eventsController", expression = jsonencode("system:serviceaccount:${var.argo_events_controller_service_account.namespace}:${var.argo_events_controller_service_account.name}") },
+      ]
+      validations = [
+        {
+          expression = <<-CEL
+            request.resource.resource != 'workflowtemplates' || request.userInfo.username == variables.applier ||
+            [object, oldObject].all(o, o == null || variables.pairs.all(p, !(
+              o.metadata.?name.orValue('').startsWith(p.templatePrefix) ||
+              o.metadata.?generateName.orValue('').startsWith(p.templatePrefix) ||
+              ([o.?spec.orValue({}), o.?spec.?templateDefaults.orValue({})] + o.?spec.?templates.orValue([])).exists(s, [
+                s.?serviceAccountName.orValue(''), s.?executor.?serviceAccountName.orValue(''), s.?podSpecPatch.orValue('')
+              ].exists(v, v.contains(p.serviceAccount)))
+            )))
+          CEL
+          message    = "identity template rule: only the Terraform applier may create, change or delete WorkflowTemplates named ${join(" or ", [for p in local.workflow_identity_pairs : "${p.templatePrefix}*"])} or naming ${join(" or ", [for p in local.workflow_identity_pairs : p.serviceAccount])}"
+        },
+        {
+          expression = "request.resource.resource != 'sensors' || request.userInfo.username in [variables.applier, variables.eventsController]"
+          message    = "identity sensor rule: only the Terraform applier and the Argo Events controller may create, change or delete Sensors"
+        },
+        {
+          expression = "request.resource.resource != 'configmaps' || request.userInfo.username == variables.applier"
+          message    = "identity script rule: only the Terraform applier may create, change or delete the script ConfigMaps mounted into ${join(" or ", [for p in local.workflow_identity_pairs : p.serviceAccount])} pods"
+        },
+        {
+          expression = <<-CEL
+            request.resource.resource != 'secrets' || object.?type.orValue('') != 'kubernetes.io/service-account-token' ||
+            !variables.pairs.exists(p, object.metadata.?annotations[?'kubernetes.io/service-account.name'].orValue('') == p.serviceAccount)
+          CEL
+          message    = "identity token rule: no one may create a token Secret for ${join(" or ", [for p in local.workflow_identity_pairs : p.serviceAccount])}"
+        },
+      ]
+    }
+  })
+
+  lifecycle {
+    precondition {
+      condition     = var.terraform_applier != null
+      error_message = "terraform_applier is required with deploys, otherwise no one could update the tf-apply WorkflowTemplates."
+    }
+  }
+}
+
+resource "kubectl_manifest" "identity_input_admission_binding" {
+  count = length(var.deploys) > 0 ? 1 : 0
+
+  yaml_body = yamlencode({
+    apiVersion = "admissionregistration.k8s.io/v1"
+    kind       = "ValidatingAdmissionPolicyBinding"
+    metadata   = { name = "${var.namespace}-identity-inputs" }
+    spec = {
+      policyName        = kubectl_manifest.identity_input_admission[0].name
       validationActions = ["Deny"]
       matchResources = {
         namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = module.namespace.namespace } }
