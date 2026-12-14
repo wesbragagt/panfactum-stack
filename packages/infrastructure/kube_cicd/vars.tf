@@ -66,7 +66,7 @@ variable "code_repo" {
 }
 
 variable "projects" {
-  description = "Projects to build. Each project owns its ECR repository and a BuildKit build WorkflowTemplate. trigger_branches adds a push Sensor, and rollout adds a build then kubectl rollout WorkflowTemplate."
+  description = "Projects to build. Each project owns its ECR repository and a BuildKit build WorkflowTemplate. on_event.enabled adds a push Sensor, and rollout adds a build then kubectl rollout WorkflowTemplate."
   default     = {}
   type = map(object({
     code_repo_override = optional(string) # github.com/<owner>/<name>; builds this repository instead of code_repo
@@ -92,8 +92,11 @@ variable "projects" {
       additional_push_account_ids = optional(list(string), [])
       additional_pull_account_ids = optional(list(string), [])
     }), {})
-    trigger_branches = optional(list(string), []) # Pushes to these branches build the pushed SHA; empty means manual builds only
-    trigger_paths    = optional(list(string), []) # Globs matched against changed files; empty means every push triggers
+    on_event = optional(object({
+      enabled  = optional(bool, false)            # false: manual builds only, no push Sensor
+      branches = optional(list(string), ["main"]) # Pushes to these branches build the pushed SHA
+      paths    = optional(list(string), [])       # Globs matched against changed files; empty means every push triggers
+    }), {})
     rollout = optional(object({
       target_namespace = string
       deployments = list(object({
@@ -122,6 +125,11 @@ variable "projects" {
   validation {
     condition     = alltrue([for project in values(var.projects) : project.code_repo_override != null || var.code_repo != null])
     error_message = "Set code_repo, or code_repo_override on every project that lacks it."
+  }
+
+  validation {
+    condition     = alltrue([for project in values(var.projects) : !project.on_event.enabled || length(project.on_event.branches) > 0])
+    error_message = "Each project with on_event.enabled must list at least one branch."
   }
 }
 

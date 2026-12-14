@@ -22,6 +22,11 @@ output "push_workflow_templates" {
   value       = local.push_workflow_templates
 }
 
+output "push_sensor_dependencies" {
+  description = "Event dependency (data filters and path script) of each project's push Sensor"
+  value       = local.push_dependencies
+}
+
 output "webhook_repositories" {
   description = "Repositories (owner/name) whose GitHub webhook deliveries the EventSource accepts"
   value       = local.webhook_repositories

@@ -56,13 +56,12 @@ variables {
     build-only = {
       code_repo_override = "github.com/owner/build-only"
       build            = { image_repo = "build-only" }
-      trigger_branches = ["main"]
-      trigger_paths    = ["src/**"]
+      on_event         = { enabled = true, branches = ["main", "release"], paths = ["src/**"] }
     }
     deployed = {
       code_repo_override = "github.com/owner/deployed"
       build              = { image_repo = "deployed" }
-      trigger_branches   = ["main"]
+      on_event           = { enabled = true }
       rollout = {
         target_namespace = "deployed"
         deployments      = [{ name = "web", container = "web" }]
@@ -71,13 +70,52 @@ variables {
   }
 }
 
-run "push_sensor_only_with_trigger_branches" {
+run "push_sensor_only_with_on_event_enabled" {
+  command = plan
+
+  variables {
+    projects = {
+      manual   = { build = { image_repo = "manual" } }
+      disabled = { build = { image_repo = "disabled" }, on_event = { enabled = false, branches = ["main"] } }
+      enabled  = { build = { image_repo = "enabled" }, on_event = { enabled = true } }
+    }
+  }
+
+  assert {
+    condition     = keys(module.push_sensor) == ["enabled"]
+    error_message = "Only projects with on_event.enabled get a push Sensor"
+  }
+}
+
+run "push_sensor_filters_use_on_event" {
   command = plan
 
   assert {
-    condition     = toset(keys(module.push_sensor)) == toset(["build-only", "deployed"])
-    error_message = "Only projects with trigger_branches get a push Sensor"
+    condition     = one([for filter in output.push_sensor_dependencies["build-only"].filters.data : filter.value if filter.path == "body.ref"]) == ["refs/heads/main", "refs/heads/release"]
+    error_message = "The Sensor must accept pushes to exactly on_event.branches"
   }
+
+  assert {
+    condition     = strcontains(output.push_sensor_dependencies["build-only"].filters.script, jsonencode(["src/**"]))
+    error_message = "The path script must carry on_event.paths"
+  }
+
+  assert {
+    condition     = output.push_sensor_dependencies["deployed"].filters.script == null
+    error_message = "Empty on_event.paths must add no path script"
+  }
+}
+
+run "rejects_enabled_on_event_without_branches" {
+  command = plan
+
+  variables {
+    projects = {
+      bad = { build = { image_repo = "bad" }, on_event = { enabled = true, branches = [] } }
+    }
+  }
+
+  expect_failures = [var.projects]
 }
 
 run "build_deploy_template_only_with_rollout" {

@@ -1,7 +1,25 @@
 locals {
   code_repos = { for key, project in var.projects : key => coalesce(project.code_repo_override, var.code_repo) }
 
-  push_projects = { for key, project in var.projects : key => project if length(project.trigger_branches) > 0 }
+  push_projects = { for key, project in var.projects : key => project if project.on_event.enabled }
+
+  push_dependencies = { for key, project in local.push_projects : key => {
+    name            = "push"
+    eventSourceName = local.event_source_name
+    filters = {
+      data = [
+        { path = "headers.X-Github-Event.0", type = "string", value = ["push"] },
+        { path = "body.repository.full_name", type = "string", value = [trimprefix(local.code_repos[key], "github.com/")] },
+        { path = "body.ref", type = "string", value = [for branch in project.on_event.branches : "refs/heads/${branch}"] },
+      ]
+      # NOTE: Argo Events exposes the webhook payload as event.body; the script filter ANDs with the data filters.
+      script = length(project.on_event.paths) > 0 ? join("\n", [
+        file("${path.module}/is_modified.lua"),
+        "local json = [=[${jsonencode(project.on_event.paths)}]=]",
+        "return is_modified(event.body, json)",
+      ]) : null
+    }
+  } }
 
   # NOTE: a rollout project builds and deploys in one workflow; a build-only project runs its build template directly.
   push_workflow_templates = {
@@ -24,23 +42,7 @@ module "push_sensor" {
   vpa_enabled              = false
   controller_nodes_enabled = false
 
-  dependencies = [{
-    name            = "push"
-    eventSourceName = local.event_source_name
-    filters = {
-      data = [
-        { path = "headers.X-Github-Event.0", type = "string", value = ["push"] },
-        { path = "body.repository.full_name", type = "string", value = [trimprefix(local.code_repos[each.key], "github.com/")] },
-        { path = "body.ref", type = "string", value = [for branch in each.value.trigger_branches : "refs/heads/${branch}"] },
-      ]
-      # NOTE: Argo Events exposes the webhook payload as event.body; the script filter ANDs with the data filters.
-      script = length(each.value.trigger_paths) > 0 ? join("\n", [
-        file("${path.module}/is_modified.lua"),
-        "local json = [=[${jsonencode(each.value.trigger_paths)}]=]",
-        "return is_modified(event.body, json)",
-      ]) : null
-    }
-  }]
+  dependencies = [local.push_dependencies[each.key]]
 
   triggers = [{
     template = {

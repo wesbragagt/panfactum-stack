@@ -18,9 +18,10 @@ Test the dispatcher without a push by submitting `cicd-dispatch` with `files_ove
 
 Each project can add these fields to its `build` and `ecr` settings:
 
-1. `trigger_branches`: a push to one of these branches creates Sensor `push-<key>`, which submits the build for `body.after` (the pushed SHA, never the branch). Empty means manual builds only.
-2. `trigger_paths`: globs matched by `is_modified.lua` against the changed files. Empty means every push triggers.
-3. `rollout`: adds WorkflowTemplate `build-deploy-<key>` (build, then `kubectl set image` to `<registry>/<image_repo>:<sha>` through `../wf_kubectl_rollout`) and makes the Sensor submit it. A mutex per project applies rollouts in push order. Without `rollout` the Sensor submits `build-<key>`.
+1. `on_event.enabled`: creates Sensor `push-<key>`, which submits the build for `body.after` (the pushed SHA, never the branch). The default `false` means manual builds only.
+2. `on_event.branches`: pushes to these branches trigger the Sensor. Default `["main"]`; an enabled project needs at least one.
+3. `on_event.paths`: globs matched by `is_modified.lua` against the changed files. Empty means every push triggers.
+4. `rollout`: adds WorkflowTemplate `build-deploy-<key>` (build, then `kubectl set image` to `<registry>/<image_repo>:<sha>` through `../wf_kubectl_rollout`) and makes the Sensor submit it. A mutex per project applies rollouts in push order. Without `rollout` the Sensor submits `build-<key>`.
 
 `code_repo` sets the repository every project builds, as `github.com/<owner>/<name>`. A project that builds a different repository sets `code_repo_override` instead. Each project must resolve to a repository, and every repository is added to the EventSource repositories. An override repository must be in the same GitHub App installation and send `push` events; the App webhook covers installed repositories.
 
@@ -30,8 +31,7 @@ code_repo = "github.com/example/hello-world"
 projects = {
   hello-world = {
     build            = { image_repo = "example/hello-world" }
-    trigger_branches = ["main"]
-    trigger_paths    = ["src/**", "Dockerfile"]
+    on_event         = { enabled = true, paths = ["src/**", "Dockerfile"] }
     rollout = {
       target_namespace = "hello-world"
       deployments      = [{ name = "hello-world", container = "app" }]
