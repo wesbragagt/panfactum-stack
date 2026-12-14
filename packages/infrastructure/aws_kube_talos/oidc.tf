@@ -124,8 +124,7 @@ resource "aws_s3_bucket_policy" "service_account_oidc" {
   depends_on = [aws_s3_bucket_public_access_block.service_account_oidc[0]]
 }
 
-# AWS verifies S3-hosted JWKS TLS using its trusted CA library. Omit a hard-coded
-# thumbprint list; IAM retrieves the top intermediate thumbprint on creation.
+# Omit a thumbprint list. IAM fetches the thumbprint itself, since AWS checks S3-hosted JWKS TLS with its CA library.
 # https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateOpenIDConnectProvider.html
 resource "aws_iam_openid_connect_provider" "service_account_oidc" {
   count          = 1

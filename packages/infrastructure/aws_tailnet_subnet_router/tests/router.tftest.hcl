@@ -87,6 +87,54 @@ run "ha_runs_two_azs_and_adds_resolver_route" {
   }
 }
 
+run "discovers_only_existing_tagged_zones" {
+  command = plan
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.split_dns
+    values = {
+      resource_tag_mapping_list = [
+        { resource_arn = "arn:aws:route53:::hostedzone/ZLIVE", compliance_details = [], tags = { "panfactum.com/split-dns-domain" = "live.internal" } },
+        { resource_arn = "arn:aws:route53:::hostedzone/ZGONE", compliance_details = [], tags = { "panfactum.com/split-dns-domain" = "gone.internal" } },
+      ]
+    }
+  }
+  override_data {
+    target = data.aws_route53_zones.all
+    values = { ids = ["ZLIVE"] }
+  }
+  assert {
+    condition     = toset(keys(tailscale_dns_split_nameservers.vpc)) == toset(["live.internal"])
+    error_message = "A tagged zone gets split DNS only while Route 53 still lists it."
+  }
+  assert {
+    condition     = contains(output.advertised_routes, "10.0.0.2/32")
+    error_message = "A discovered domain alone must add the VPC resolver route."
+  }
+}
+
+run "merges_manual_and_discovered_domains_once" {
+  command = plan
+  variables {
+    split_dns_domains = ["live.internal", "extra.example"]
+  }
+  override_data {
+    target = data.aws_resourcegroupstaggingapi_resources.split_dns
+    values = {
+      resource_tag_mapping_list = [
+        { resource_arn = "arn:aws:route53:::hostedzone/ZLIVE", compliance_details = [], tags = { "panfactum.com/split-dns-domain" = "live.internal" } },
+      ]
+    }
+  }
+  override_data {
+    target = data.aws_route53_zones.all
+    values = { ids = ["ZLIVE"] }
+  }
+  assert {
+    condition     = toset(keys(tailscale_dns_split_nameservers.vpc)) == toset(["live.internal", "extra.example"])
+    error_message = "Manual and discovered domains must merge with one entry per domain."
+  }
+}
+
 run "rejects_empty_oauth_secret" {
   command = plan
   variables { tailscale_oauth_client_secret = "  " }

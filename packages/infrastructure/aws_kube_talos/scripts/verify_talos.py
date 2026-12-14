@@ -5,7 +5,8 @@
                   [--worker] [--extension siderolabs/NAME ...] [--ecr-image IMAGE --kube-context CONTEXT]
 
 Take --installer-image from the module's node_bootstrap.installer_image output and the talosconfig
-from `pf-update-kube-talos --talosconfig CONTEXT`. Use --worker for nodes without etcd. With --ecr-image, the script also checks the kubelet
+from `pf-update-kube-talos --talosconfig --role os:admin CONTEXT`. The kubelet ECR provider check
+reads the sensitive KubeletSpec resource, which only os:admin can read. Use --worker for nodes without etcd. With --ecr-image, the script also checks the kubelet
 ECR credential provider and starts one short-lived host-network Pod per node in kube-system that
 pulls the image with imagePullPolicy Always, then deletes it. Use an image in a repository the
 node instance profile can read. It prints one PASS or FAIL line per check and exits 1 when
@@ -20,7 +21,7 @@ import sys
 import time
 
 from verify_factory_image import INSTALLER
-from version_upgrade import Talos
+from version_upgrade import Talos, UpgradeError
 
 PULL_TIMEOUT = 180
 POLL_SECONDS = 5
@@ -37,8 +38,8 @@ def documents(output):
     return found
 
 
-def spec(talos, node, *resource):
-    found = documents(talos.run(node, "get", *resource, "-o", "json", check=False))
+def spec(talos, node, *resource, check=False):
+    found = documents(talos.run(node, "get", *resource, "-o", "json", check=check))
     return found[0]["spec"] if found else {}
 
 
@@ -120,8 +121,13 @@ def node_checks(talos, node, version, schematic, extensions, ecr, worker=False):
             f"running={etcd.get('running')} healthy={etcd.get('healthy')}"
     if ecr:
         flag = "--image-credential-provider-config="
-        config = next((arg[len(flag):] for arg in spec(talos, node, "kubeletspecs", "kubelet").get("args", [])
-                       if arg.startswith(flag)), None)
+        try:
+            kubelet = spec(talos, node, "kubeletspecs", "kubelet", check=True)
+        except UpgradeError as error:
+            # NOTE: Talos marks KubeletSpec sensitive, so only an os:admin talosconfig can read it.
+            yield False, f"kubelet-ecr-provider:{node}", f"unreadable, needs an os:admin talosconfig: {error}"
+            return
+        config = next((arg[len(flag):] for arg in kubelet.get("args", []) if arg.startswith(flag)), None)
         yield config is not None, f"kubelet-ecr-provider:{node}", f"image-credential-provider-config={config}"
 
 

@@ -1,6 +1,7 @@
 mock_provider "aws" {
   mock_data "aws_iam_policy_document" { defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" } }
   mock_data "aws_caller_identity" { defaults = { account_id = "123456789012" } }
+  mock_data "aws_vpc" { defaults = { cidr_block = "10.0.0.0/16" } }
   mock_data "aws_partition" { defaults = { partition = "aws", dns_suffix = "amazonaws.com" } }
   mock_data "aws_region" { defaults = { region = "us-east-2", name = "us-east-2" } }
   mock_resource "aws_lb" {
@@ -180,8 +181,7 @@ run "reject_x86_controller" {
   expect_failures = [data.aws_ec2_instance_type.node]
 }
 
-# The admin certificate is created in this plan and unknown, so the postcondition only fires if the query uses plan-time inputs.
-# override_data skips postconditions, so the mock external provider supplies members 10.0.1.10 and 10.0.2.10.
+# The admin cert is unknown at plan time, and override_data skips postconditions, so mock external data supplies members.
 run "shrink_blocked_while_removed_controller_is_etcd_member" {
   command = plan
   variables {
@@ -758,8 +758,8 @@ run "bootstrap_public_gates_access_to_operator_cidr" {
     error_message = "Only the detected operator CIDR may reach the public load balancer."
   }
   assert {
-    condition     = alltrue([for target in aws_lb_target_group_attachment.bootstrap_public : target.target_id == "10.0.1.10"]) && length(aws_lb_listener.private_talos) == 0
-    error_message = "The public load balancer must target only the private controller and expose no private Talos listener."
+    condition     = alltrue([for target in aws_lb_target_group_attachment.bootstrap_public : target.target_id == "10.0.1.10"])
+    error_message = "The public load balancer must target only the private controller."
   }
 }
 
@@ -791,11 +791,7 @@ run "bootstrap_public_rejects_unrelated_zone" {
   variables {
     talos_access_transport = "bootstrap_public"
     private_api_dns_name   = "api.test.example.com"
-    bootstrap_public       = { dns_zone_id = "Z0123456789", operator_cidr = "198.51.100.10/32" }
-  }
-  override_data {
-    target = data.aws_route53_zone.bootstrap_public
-    values = { name = "other-example.com" }
+    bootstrap_public       = { dns_zone = "other-example.com", operator_cidr = "198.51.100.10/32" }
   }
   override_data {
     target = data.aws_subnets.bootstrap_public
@@ -809,11 +805,7 @@ run "bootstrap_public_rejects_private_zone_shadowing_public_zone" {
   variables {
     talos_access_transport = "bootstrap_public"
     private_api_dns_name   = "api.example.com"
-    bootstrap_public       = { dns_zone_id = "Z0123456789", operator_cidr = "198.51.100.10/32" }
-  }
-  override_data {
-    target = data.aws_route53_zone.bootstrap_public
-    values = { name = "example.com" }
+    bootstrap_public       = { dns_zone = "example.com", operator_cidr = "198.51.100.10/32" }
   }
   override_data {
     target = data.aws_subnets.bootstrap_public
@@ -827,11 +819,7 @@ run "bootstrap_public_accepts_dedicated_private_zone_parent" {
   variables {
     talos_access_transport = "bootstrap_public"
     private_api_dns_name   = "api.c1.example.com"
-    bootstrap_public       = { dns_zone_id = "Z0123456789", operator_cidr = "198.51.100.10/32" }
-  }
-  override_data {
-    target = data.aws_route53_zone.bootstrap_public
-    values = { name = "example.com" }
+    bootstrap_public       = { dns_zone = "example.com", operator_cidr = "198.51.100.10/32" }
   }
   override_data {
     target = data.aws_subnets.bootstrap_public
@@ -843,11 +831,16 @@ run "bootstrap_public_accepts_dedicated_private_zone_parent" {
   }
 }
 
-run "bootstrap_public_rejects_missing_private_dns" {
+run "bootstrap_public_rejects_public_controllers" {
   command = plan
   variables {
-    bootstrap_public       = { operator_cidr = "198.51.100.10/32" }
-    talos_access_transport = "bootstrap_public"
+    bootstrap_public                = { operator_cidr = "198.51.100.10/32" }
+    talos_access_transport          = "bootstrap_public"
+    control_plane_public_ip_enabled = true
+  }
+  override_resource {
+    target = aws_eip.api
+    values = { public_ip = "198.51.100.20" }
   }
   override_data {
     target = data.aws_subnets.bootstrap_public
@@ -919,5 +912,97 @@ run "worker_bootstrap_maps_provider_secret_names" {
       output.worker_bootstrap.secrets_bundle.secrets.bootstraptoken == "btoken"
     )
     error_message = "worker_bootstrap must map provider cert to crt and bootstrap_token to bootstraptoken."
+  }
+}
+
+run "talos_api_sources_default_to_kube_api_sources" {
+  command = plan
+  variables { kube_api_source_security_groups = { vpn = "sg-0123456789abcdef0" } }
+
+  assert {
+    condition     = [for r in aws_vpc_security_group_ingress_rule.talos_api_source : [r.referenced_security_group_id, r.from_port]] == [["sg-0123456789abcdef0", 50000]]
+    error_message = "Omitting talos_api_source_security_groups must open Talos TCP 50000 to the kube_api_source_security_groups."
+  }
+}
+
+run "reject_service_subnet_overlapping_vpc" {
+  command = plan
+  variables { service_subnets = ["10.0.0.0/12"] }
+  expect_failures = [data.aws_vpc.this]
+}
+
+run "reject_pod_subnet_inside_vpc" {
+  command = plan
+  variables { pod_subnets = ["10.0.4.0/24"] }
+  expect_failures = [data.aws_vpc.this]
+}
+
+run "private_api_name_defaults_from_cluster_name" {
+  command = plan
+
+  assert {
+    condition     = aws_route53_zone.private_api[0].name == "test.internal" && aws_route53_record.private_api[0].name == "api.test.internal"
+    error_message = "Private controllers must default to api.<cluster_name>.internal in the zone <cluster_name>.internal."
+  }
+  assert {
+    condition = (
+      aws_route53_zone.private_api[0].tags["panfactum.com/split-dns-vpc"] == var.vpc_id &&
+      aws_route53_zone.private_api[0].tags["panfactum.com/split-dns-domain"] == "test.internal"
+    )
+    error_message = "The private zone must carry the tags aws_tailnet_subnet_router discovers."
+  }
+}
+
+run "vpn_endpoint_uses_private_name_without_controller_ip" {
+  command = plan
+  variables { control_plane = [{ subnet = "PRIVATE_A" }] }
+  override_resource {
+    target = aws_instance.control_plane
+    values = { private_ip = "10.0.1.10" }
+  }
+
+  assert {
+    condition     = local.talos_api_endpoint == "api.test.internal"
+    error_message = "Without a controller private_ip, the VPN Talos endpoint must be the private API name."
+  }
+  assert {
+    condition     = contains(yamldecode(one(local.talos_api_patches)).machine.certSANs, "api.test.internal")
+    error_message = "The Talos API certificate must name the private API endpoint."
+  }
+  assert {
+    condition     = length(aws_lb_listener.private_talos) == 1 && !one(aws_route53_record.private_api[0].alias).evaluate_target_health
+    error_message = "The internal load balancer must serve Talos for the private name without letting Talos health remove the API record."
+  }
+}
+
+run "vpn_endpoint_keeps_controller_ip" {
+  command = plan
+  variables { private_api_dns_name = "api.test.internal" }
+
+  assert {
+    condition     = local.talos_api_endpoint == "10.0.1.10" && length(local.talos_api_patches) == 0 && length(aws_lb_listener.private_talos) == 0
+    error_message = "A fixed controller private_ip must stay the Talos endpoint with no added SAN or Talos listener."
+  }
+}
+
+run "bootstrap_public_carries_private_name_san_before_cutover" {
+  command = plan
+  variables {
+    talos_access_transport = "bootstrap_public"
+    control_plane          = [{ subnet = "PRIVATE_A" }]
+    bootstrap_public       = { operator_cidr = "198.51.100.10/32" }
+  }
+  override_resource {
+    target = aws_instance.control_plane
+    values = { private_ip = "10.0.1.10" }
+  }
+  override_data {
+    target = data.aws_subnets.bootstrap_public
+    values = { ids = ["subnet-0123456789abcdef0"] }
+  }
+
+  assert {
+    condition     = local.talos_api_endpoint != "api.test.internal" && contains(yamldecode(one(local.talos_api_patches)).machine.certSANs, "api.test.internal")
+    error_message = "Public bootstrap must already put the private API name in the Talos certificate, so the vpn cutover can use it."
   }
 }

@@ -8,11 +8,11 @@ locals {
     var.talos_access_transport == "bootstrap_public" || local.bootstrap_public_override_cidr != null ||
     length(flatten(data.aws_security_groups.bootstrap_public_existing[*].ids)) > 0
   )
-  bootstrap_public_ports       = local.bootstrap_public_enabled ? tomap({ talos = 50000, kubernetes = 6443 }) : tomap({})
-  bootstrap_public_dns_zone_id = try(var.bootstrap_public.dns_zone_id, null)
-  stable_api_hostname          = local.bootstrap_public_dns_zone_id == null ? null : var.private_api_dns_name
-  bootstrap_public_nlb_host    = one(aws_lb.bootstrap_public[*].dns_name)
-  bootstrap_public_host        = local.bootstrap_public_enabled && local.stable_api_hostname != null ? local.stable_api_hostname : local.bootstrap_public_nlb_host
+  bootstrap_public_ports    = local.bootstrap_public_enabled ? tomap({ talos = 50000, kubernetes = 6443 }) : tomap({})
+  bootstrap_public_dns_zone = try(var.bootstrap_public.dns_zone, null)
+  stable_api_hostname       = local.bootstrap_public_dns_zone == null ? null : local.private_api_dns_name
+  bootstrap_public_nlb_host = one(aws_lb.bootstrap_public[*].dns_name)
+  bootstrap_public_host     = local.bootstrap_public_enabled && local.stable_api_hostname != null ? local.stable_api_hostname : local.bootstrap_public_nlb_host
   bootstrap_public_existing_cidrs = toset([
     for rule in data.aws_vpc_security_group_rule.bootstrap_public_existing : rule.cidr_ipv4
     if !rule.is_egress && rule.ip_protocol == "tcp" && rule.from_port == rule.to_port &&
@@ -23,7 +23,7 @@ locals {
 
 data "aws_route53_zone" "bootstrap_public" {
   count        = local.bootstrap_public_enabled && local.stable_api_hostname != null ? 1 : 0
-  zone_id      = local.bootstrap_public_dns_zone_id
+  name         = trimsuffix(local.bootstrap_public_dns_zone, ".")
   private_zone = false
 
   lifecycle {
@@ -32,7 +32,7 @@ data "aws_route53_zone" "bootstrap_public" {
         lower(local.stable_api_hostname) == lower(trimsuffix(self.name, ".")) ||
         endswith(lower(local.stable_api_hostname), ".${lower(trimsuffix(self.name, "."))}")
       )
-      error_message = "bootstrap_public.dns_zone_id must be a public Route 53 hosted zone for private_api_dns_name."
+      error_message = "bootstrap_public.dns_zone must be a public Route 53 hosted zone that contains private_api_dns_name. Set private_api_dns_name to a name under that zone."
     }
 
     # NOTE: A private zone named like the public zone hides every public record in it from the VPC and tailnet split DNS.
@@ -58,7 +58,7 @@ resource "aws_route53_record" "bootstrap_public" {
 
 # NOTE: The previous provider endpoint must stay reachable during the first private apply.
 data "aws_security_groups" "bootstrap_public_existing" {
-  count = local.bootstrap_public_allowed && local.bootstrap_public_override_cidr == null && !var.control_plane_public_ip_enabled && var.private_api_dns_name != null ? 1 : 0
+  count = local.bootstrap_public_allowed && local.bootstrap_public_override_cidr == null && !var.control_plane_public_ip_enabled ? 1 : 0
 
   filter {
     name   = "vpc-id"

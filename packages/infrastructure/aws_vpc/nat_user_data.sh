@@ -49,13 +49,10 @@ aws ec2 modify-network-interface-attribute \
   --no-source-dest-check
 echo "Done!"
 
-# Attach the static ENI (required to keep the routing tables static)
-# All traffic from the private subnet in this AZ will be routed to this ENI
-# via the VPC route tables
+# Attach the static ENI. The VPC route tables send this AZ's private subnet traffic to it.
 echo "Attaching inbound ENI $inbound_eni_id..."
 
-# If the ASG is rolling, this new instance might launch before the ENI is detached from the old
-# instance. So we should continue to attempt the attachment until it is available
+# During an ASG roll the new instance can start before the old one releases the ENI, so keep retrying the attach.
 max_wait_time=120
 timer=0
 while ! aws ec2 attach-network-interface --region "$aws_region" --instance-id "$instance_id" --device-index 1 --network-interface-id "$inbound_eni_id"; do
@@ -69,9 +66,7 @@ while ! aws ec2 attach-network-interface --region "$aws_region" --instance-id "$
 done
 echo "Attached $inbound_eni_id!"
 
-# Wait for inbound eni to come up as it won't be immediately available even after attaching
-# Occasionally, this does fail for some reason so we put a timeout
-# on it to reboot if it isn't up in a couple minutes
+# The ENI is not ready right after attach, and the attach can fail, so reboot if it is not up in a couple minutes.
 max_wait_time=60
 timer=0
 while ! ip link show dev "$inbound_eni_id"; do

@@ -17,8 +17,14 @@ data "aws_subnet" "helper" {
   id = var.subnet_id
 }
 
-data "aws_ssm_parameter" "al2023_arm64" {
-  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+data "aws_ami" "al2023_arm64" {
+  owners      = ["amazon"]
+  most_recent = true
+
+  filter {
+    name   = "name"
+    values = ["al2023-ami-2023.*-kernel-6.18-arm64"]
+  }
 }
 
 locals {
@@ -232,7 +238,7 @@ resource "aws_security_group" "helper" {
 
 resource "aws_launch_template" "helper" {
   name_prefix   = "${var.name_prefix}-ami-helper-"
-  image_id      = data.aws_ssm_parameter.al2023_arm64.value
+  image_id      = data.aws_ami.al2023_arm64.id
   instance_type = "t4g.nano"
   iam_instance_profile { name = aws_iam_instance_profile.helper.name }
   instance_initiated_shutdown_behavior = "terminate"

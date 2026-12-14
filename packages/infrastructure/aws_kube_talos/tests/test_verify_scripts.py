@@ -75,8 +75,9 @@ def extension(name, version):
 
 
 class FakeTalos:
-    def __init__(self, version="v1.14.6", schematic=SCHEMATIC, provider=True):
+    def __init__(self, version="v1.14.6", schematic=SCHEMATIC, provider=True, denied=()):
         self.version = version
+        self.denied = denied
         self.outputs = {
             "extensions": "\n".join(json.dumps(item) for item in (
                 extension("ecr-credential-provider", "v1.37.0"), extension("schematic", schematic))),
@@ -89,7 +90,12 @@ class FakeTalos:
     def talos_version(self, _node, check=True):
         return self.version
 
-    def run(self, _node, _get, resource, *_args, check=True):
+    def run(self, node, _get, resource, *_args, check=True):
+        if resource in self.denied:
+            if check:
+                raise verify.UpgradeError(f"talosctl get {resource} on {node} failed: "
+                                          "rpc error: code = PermissionDenied desc = not authorized")
+            return None
         return self.outputs[resource]
 
 
@@ -125,6 +131,17 @@ class VerifyTalosTest(unittest.TestCase):
                                 pull=lambda *_: (False, "ErrImagePull"))
         self.assertFalse(found["kubelet-ecr-provider:10.0.1.10"])
         self.assertFalse(found["ecr-pull:10.0.1.10"])
+
+    def test_unreadable_kubelet_spec_is_not_reported_as_missing_flag(self):
+        with patch.object(verify, "node_names", return_value={"10.0.1.10": "cp-0"}):
+            found = {name: (ok, detail) for ok, name, detail in verify.checks(
+                FakeTalos(denied=("kubeletspecs",)), ["10.0.1.10"], IMAGE, [], "ctx", "repo/image",
+                pull=lambda *_: (True, "pulled"))}
+        ok, detail = found["kubelet-ecr-provider:10.0.1.10"]
+        self.assertFalse(ok)
+        self.assertIn("PermissionDenied", detail)
+        self.assertIn("os:admin", detail)
+        self.assertNotIn("image-credential-provider-config=None", detail)
 
     def test_pull_result(self):
         def pod(status):

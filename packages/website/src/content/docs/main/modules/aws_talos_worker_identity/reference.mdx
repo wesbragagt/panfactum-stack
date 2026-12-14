@@ -32,19 +32,29 @@ Default: `false`
 
 ### ecr\_cache\_prefixes
 
-Description: Opt-in first-import/create access to existing account/region pull-through cache prefixes; empty preserves read-only defaults.
+Description: First-import/create access to existing account/region pull-through cache prefixes. Defaults to all five prefixes; pass [] for read-only pulls.
 
 Type: `set(string)`
 
-Default: `[]`
+Default:
+
+```json
+[
+  "github",
+  "docker-hub",
+  "quay",
+  "kubernetes",
+  "ecr-public"
+]
+```
 
 ### name\_prefix
 
-Description: Short IAM resource name prefix, without a trailing hyphen
+Description: Short IAM resource name prefix, without a trailing hyphen. Defaults to the first 24 characters of cluster\_name.
 
 Type: `string`
 
-Default: n/a
+Default: `null`
 
 ## Outputs
 

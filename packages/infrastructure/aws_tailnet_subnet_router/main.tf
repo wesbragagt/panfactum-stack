@@ -20,7 +20,13 @@ locals {
 
   # The VPC resolver sits at the network base plus two
   resolver = cidrhost(data.aws_vpc.vpc.cidr_block, 2)
-  routes   = distinct(concat(var.advertised_routes, length(var.split_dns_domains) > 0 ? ["${local.resolver}/32"] : []))
+  routes   = distinct(concat(var.advertised_routes, length(local.split_dns_domains) > 0 ? ["${local.resolver}/32"] : []))
+
+  # NOTE: The Tagging API keeps returning deleted zones for hours, so only zones Route 53 still lists count.
+  split_dns_domains = toset(concat(var.split_dns_domains, [
+    for zone in data.aws_resourcegroupstaggingapi_resources.split_dns.resource_tag_mapping_list : zone.tags["panfactum.com/split-dns-domain"]
+    if contains(data.aws_route53_zones.all.ids, element(split("/", zone.resource_arn), 1))
+  ]))
 
   # Binds the ciphertext to this deployment so another router's key use cannot decrypt it
   encryption_context = { router = var.name }
@@ -51,6 +57,19 @@ data "aws_subnet" "router" {
     values = [each.key]
   }
 }
+
+# NOTE: Route 53 is a global service, so the Tagging API returns hosted zones only from us-east-1.
+data "aws_resourcegroupstaggingapi_resources" "split_dns" {
+  region                = "us-east-1"
+  resource_type_filters = ["route53:hostedzone"]
+
+  tag_filter {
+    key    = "panfactum.com/split-dns-vpc"
+    values = [var.vpc_id]
+  }
+}
+
+data "aws_route53_zones" "all" {}
 
 data "aws_ami" "al2023" {
   most_recent = true
@@ -201,8 +220,7 @@ resource "aws_launch_template" "router" {
     }
   }
 
-  # SNAT (the Tailscale default) sends return traffic to the router's own address,
-  # so neither source/dest check changes nor VPC routes to 100.64.0.0/10 are needed.
+  # Tailscale SNAT returns traffic to the router address, so no source/dest change or 100.64.0.0/10 VPC route is needed.
   user_data = base64encode(templatefile("${path.module}/user_data.sh.tftpl", {
     region       = data.aws_region.current.region
     ciphertext   = aws_kms_ciphertext.oauth_secret.ciphertext_blob
@@ -264,7 +282,7 @@ resource "aws_autoscaling_group" "router" {
 ##########################################################################
 
 resource "tailscale_dns_split_nameservers" "vpc" {
-  for_each    = toset(var.split_dns_domains)
+  for_each    = local.split_dns_domains
   domain      = each.key
   nameservers = [local.resolver]
 }

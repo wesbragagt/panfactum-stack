@@ -34,12 +34,12 @@ variable "instance_type" {
 }
 
 variable "advertised_routes" {
-  description = "CIDRs the routers advertise to the tailnet. The VPC resolver /32 is added when split_dns_domains is set."
+  description = "CIDRs the routers advertise to the tailnet. The VPC resolver /32 is added when any split DNS domain is set or discovered."
   type        = list(string)
 }
 
 variable "split_dns_domains" {
-  description = "Domains (such as Route53 private zones) that tailnet clients resolve through the VPC resolver."
+  description = "Extra domains that tailnet clients resolve through the VPC resolver. The module also adds every Route 53 zone tagged panfactum.com/split-dns-vpc with this VPC ID, using its panfactum.com/split-dns-domain tag; aws_kube_talos tags its private API zone this way."
   type        = list(string)
   default     = []
 }

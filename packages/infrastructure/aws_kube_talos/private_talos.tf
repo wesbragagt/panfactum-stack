@@ -1,9 +1,9 @@
 locals {
-  private_talos_listener_enabled = local.api_lb_enabled && local.stable_api_hostname != null
+  private_talos_listener_enabled = local.api_lb_enabled && local.private_talos_host != null
 }
 
 resource "aws_vpc_security_group_ingress_rule" "private_talos_source" {
-  for_each                     = local.private_talos_listener_enabled ? var.talos_api_source_security_groups : {}
+  for_each                     = local.private_talos_listener_enabled ? local.talos_api_source_security_groups : {}
   security_group_id            = aws_security_group.api_lb[0].id
   referenced_security_group_id = each.value
   ip_protocol                  = "tcp"

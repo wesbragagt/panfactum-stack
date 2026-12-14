@@ -15,8 +15,14 @@ The key has a 7 day deletion window and annual rotation.
 ## Hosted Tailscale prerequisites
 
 - An OAuth client with `auth_keys` and `dns` write scopes for the router tag. Routers decrypt it at boot and exchange it for an ephemeral, preauthorized key. The Tailscale provider also uses it for split DNS. Create it under [Tailscale Trust credentials](https://login.tailscale.com/admin/settings/trust-credentials).
-- A split DNS suffix, for example `my-cluster.internal`, pointed at the VPC resolver. Inspect [Tailscale DNS](https://login.tailscale.com/admin/dns) first so the module does not take over an existing owner.
+- No other owner for each split DNS suffix, for example `my-cluster.internal`, that the module points at the VPC resolver. Inspect [Tailscale DNS](https://login.tailscale.com/admin/dns) first so the module does not take over an existing owner.
 - Pod and service CIDRs are not advertised.
+
+## Split DNS discovery
+
+The module adds a split DNS entry for every Route 53 hosted zone tagged `panfactum.com/split-dns-vpc` with the router's VPC ID. The entry's domain is the zone's `panfactum.com/split-dns-domain` tag. `aws_kube_talos` tags its private API zone this way, so adding or removing a cluster needs only a router plan and apply, with no caller edit. `split_dns_domains` adds manual domains, and a domain in both sets gets one entry.
+
+The plan reads tags through the Resource Groups Tagging API in `us-east-1`, because Route 53 is a global service. That API can return a deleted zone for hours, so the module keeps only zones that `ListHostedZones` still returns. The plan credentials need `tag:GetResources` and `route53:ListHostedZones`. [Tag Editor supported resources](https://docs.aws.amazon.com/ARG/latest/userguide/supported-resources.html) · [aws_route53_zones](https://registry.terraform.io/providers/hashicorp/aws/6.73.0/docs/data-sources/route53_zones)
 
 ## Verify
 

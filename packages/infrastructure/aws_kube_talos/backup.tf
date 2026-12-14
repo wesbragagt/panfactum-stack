@@ -185,7 +185,7 @@ locals {
       { name = "TALOSCONFIG", value = "/var/run/secrets/talos.dev/config" },
       { name = "PATH", value = "/opt/talosctl:/bin" },
       { name = "HOME", value = "/tmp" },
-      # NOTE: The IPs come from the instances, so callers need no fixed private_ip. Inline manifests are create-only, so re-apply the live CronJob after adding controllers.
+      # NOTE: Node IPs come from instances. Inline manifests are create-only, so re-apply the CronJob after adding controllers.
       { name = "CONTROLLER_IPS", value = join(" ", aws_instance.control_plane[*].private_ip) },
       # NOTE: talosctl etcd status reports DB size and in-use bytes but not the backend quota, which is the etcd default of 2 GiB.
       { name = "QUOTA_BYTES", value = "2147483648" },
@@ -223,7 +223,7 @@ locals {
     },
     {
       apiVersion = "batch/v1", kind = "CronJob"
-      # NOTE: Reloader runs with --auto-reload-all and recreates Jobs when the Talos ServiceAccount Secret rotates, which races the Job controller. The jobTemplate copy covers the Jobs this CronJob creates.
+      # NOTE: Reloader recreates Jobs on Talos ServiceAccount Secret rotation, racing the Job controller, so both levels opt out.
       metadata = {
         name        = "etcd-ops", namespace = local.etcd_ops_namespace
         annotations = { "reloader.stakater.com/auto" = "false" }
@@ -281,8 +281,7 @@ locals {
   ]
 }
 
-# Existing controllers are found by Name tag, so the step is skipped on first bootstrap
-# (none exist) and on re-applies (every desired node already has an instance).
+# Existing controllers are found by Name tag, so this step skips on first bootstrap and re-applies.
 data "aws_instances" "existing_control_plane" {
   filter {
     name   = "tag:Name"
@@ -299,9 +298,7 @@ locals {
   )
 }
 
-# An etcd join passes through a 2-member state with no fault tolerance, so snapshot first.
-# The job uploads a KMS-encrypted snapshot to S3; nothing is written to the operator's disk.
-# aws_instance.control_plane depends on this, so a failed job stops the apply before any new instance.
+# A join passes through a 2-member etcd state with no fault tolerance, so the snapshot must succeed first.
 resource "terraform_data" "pre_membership_snapshot" {
   count = local.pre_membership_snapshot_needed ? 1 : 0
 

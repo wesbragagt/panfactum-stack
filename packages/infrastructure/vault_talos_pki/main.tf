@@ -54,11 +54,11 @@ resource "vault_pki_secret_backend_role" "talos" {
   server_flag   = false
   ext_key_usage = ["ClientAuth"]
   key_usage     = ["DigitalSignature"]
-  # NOTE: The only name the role signs is the caller's JWT entity alias, which is the IAM principal ARN from user_claim "sub", so a principal cannot request another principal's CN.
+  # NOTE: The role signs only the JWT entity alias, the IAM principal ARN from user_claim "sub", so no other CN passes.
   allow_any_name     = false
   allow_bare_domains = true
   allow_localhost    = false
-  # NOTE: With "email" enabled, a CN containing "@" is matched only on the part after it, so "x@<arn>" would sign. Omitting it also refuses any principal ARN containing "@".
+  # NOTE: With email enabled, a CN is matched only after "@", so "x@<arn>" would sign. Omitting email refuses "@" ARNs.
   cn_validations           = ["hostname"]
   allowed_domains_template = true
   allowed_domains          = ["{{identity.entity.aliases.${vault_jwt_auth_backend.sts.accessor}.name}}"]

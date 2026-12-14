@@ -9,7 +9,7 @@ variable "vpc_id" {
 }
 
 variable "control_plane" {
-  description = "Control plane nodes, one entry each: subnet (Name tag, required), optional fixed private_ip (null lets AWS assign one) and optional instance_type. The first entry bootstraps talos_cluster and is the endpoint fallback. Node state is keyed by list position, so only append entries; reordering or removing one replaces nodes. A fixed private_ip lets the VPN transport target the controller before it exists. An instance_type change resizes that controller in place (stop, modify, start); T2 types are not supported by Talos. More than one entry requires private_api_dns_name."
+  description = "Control plane nodes, one entry each: subnet (Name tag, required), optional fixed private_ip (null lets AWS assign one) and optional instance_type. The first entry bootstraps talos_cluster; its private_ip, when set, is the VPN Talos endpoint. Node state is keyed by list position, so only append entries; reordering or removing one replaces nodes. Without one, the VPN transport uses the private API name. An instance_type change resizes that controller in place (stop, modify, start); T2 types are not supported by Talos. More than one entry requires a private API name, which private controllers always have."
   type = list(object({
     subnet        = string
     private_ip    = optional(string)
@@ -36,19 +36,19 @@ variable "controller_instance_profile" {
 }
 
 variable "control_plane_public_ip_enabled" {
-  description = "Give controllers a public IP and an Elastic IP API endpoint. Off by default: controllers sit in private subnets and operators reach them through the VPN or bootstrap_public transport, which needs private_api_dns_name or a control_plane private_ip."
+  description = "Give controllers a public IP and an Elastic IP API endpoint. Off by default: controllers sit in private subnets and operators reach them through the VPN or bootstrap_public transport. Public controllers get a private API name only when private_api_dns_name is set."
   type        = bool
   default     = false
 }
 
 variable "private_api_dns_name" {
-  description = "Optional private DNS name (e.g. api.example.internal) used as the cluster endpoint. Creates a private Route 53 A record with every controller private IP. Clients handle failover between those addresses. Node-local components can use KubePrism."
+  description = "Private DNS name used as the cluster endpoint. Defaults to api.<cluster_name>.internal for private controllers. The module creates a private Route 53 zone for the name without its first label, associates it with the VPC and tags it so aws_tailnet_subnet_router adds it to tailnet split DNS. The record targets the internal API load balancer or every controller private IP. Node-local components can use KubePrism."
   type        = string
   default     = null
 }
 
 variable "api_load_balancer_enabled" {
-  description = "Put an internal network load balancer in front of the controllers and point the private_api_dns_name record at it. Its HTTPS /readyz health check stops traffic to a controller that accepts TCP but is not ready. Has no effect without private_api_dns_name."
+  description = "Put an internal network load balancer in front of the controllers and point the private_api_dns_name record at it. Its HTTPS /readyz health check stops traffic to a controller that accepts TCP but is not ready. Has no effect without a private API name."
   type        = bool
   default     = true
 }
@@ -114,7 +114,7 @@ variable "talos_api_endpoint" {
 }
 
 variable "talos_access_transport" {
-  description = "Talos operator transport. bootstrap_public selects the temporary public load balancer. vpn selects the configured bootstrap controller's fixed private IP."
+  description = "Talos operator transport. bootstrap_public selects the temporary public load balancer. vpn selects the first controller's fixed private IP, or the private API name when that IP is unset."
   type        = string
   nullable    = false
 
@@ -125,11 +125,11 @@ variable "talos_access_transport" {
 }
 
 variable "bootstrap_public" {
-  description = "Overrides for the temporary public NLB. Public transport enables it and detects the runner's public IPv4 address by default. Set operator_cidr to override discovery. Set dns_zone_id to a public Route 53 zone for private_api_dns_name and keep it when setting enabled to false after verifying private access."
+  description = "Overrides for the temporary public NLB. Public transport enables it and detects the runner's public IPv4 address by default. Set operator_cidr to override discovery. Optional dns_zone names a public Route 53 zone that contains private_api_dns_name, so the same name serves the public NLB during bootstrap; keep it when setting enabled to false. The default flow needs no zone."
   type = object({
     enabled       = optional(bool, true)
     operator_cidr = optional(string)
-    dns_zone_id   = optional(string)
+    dns_zone      = optional(string)
   })
   default = null
 
@@ -158,9 +158,9 @@ variable "kube_api_source_security_groups" {
 }
 
 variable "talos_api_source_security_groups" {
-  description = "Security group IDs allowed to reach Talos TCP 50000, keyed by stable caller-chosen names."
+  description = "Security group IDs allowed to reach Talos TCP 50000, keyed by stable caller-chosen names. Null uses kube_api_source_security_groups."
   type        = map(string)
-  default     = {}
+  default     = null
 }
 
 variable "api_dns" {
@@ -285,22 +285,23 @@ variable "image_factory_schematic_id" {
 }
 
 variable "pod_subnets" {
-  description = "Kubernetes pod network ranges."
+  description = "Kubernetes pod network ranges. Cilium uses ENI IPAM on Talos, so pods get VPC IPs and these ranges are cluster-internal. They must not overlap the VPC CIDRs; override only to avoid another routed network."
   type        = list(string)
   default     = ["10.244.0.0/16"]
 }
 
 variable "service_subnets" {
-  description = "Kubernetes service network ranges."
+  description = "Kubernetes service network ranges. They must not overlap the VPC CIDRs; override only to avoid another routed network."
   type        = list(string)
   default     = ["10.96.0.0/12"]
 }
 
 variable "controller_identity" {
-  description = "IAM naming and ECR access settings for the Talos controller identity. The controller instance profile is on by default because the kubelet ECR credential provider needs instance credentials."
+  description = "IAM naming and ECR access settings for the Talos controller identity. The controller instance profile is on by default because the kubelet ECR credential provider needs instance credentials. ecr_cache_prefixes defaults to all five pull-through cache prefixes; pass a narrower set or [] to limit the controller's cache access."
   type = object({
-    name_prefix                            = optional(string)
-    ecr_cache_prefixes                     = optional(set(string), [])
+    name_prefix = optional(string)
+    # NOTE: The default matches the kube_policies pull-through cache prefixes so rewritten images pull.
+    ecr_cache_prefixes                     = optional(set(string), ["github", "docker-hub", "quay", "kubernetes", "ecr-public"])
     controller_instance_profile_enabled    = optional(bool, true)
     controller_additional_ecr_repositories = optional(set(string), [])
   })

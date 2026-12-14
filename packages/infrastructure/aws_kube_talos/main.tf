@@ -25,37 +25,62 @@ terraform {
   }
 }
 
+data "aws_vpc" "this" {
+  id = var.vpc_id
+
+  lifecycle {
+    postcondition {
+      condition = !anytrue([
+        for r in concat(var.pod_subnets, var.service_subnets) : anytrue([
+          for v in concat([self.cidr_block], [for a in self.cidr_block_associations : a.cidr_block]) :
+          cidrcontains(r, v) || cidrcontains(v, r)
+        ])
+      ])
+      error_message = "pod_subnets and service_subnets must not overlap the VPC CIDRs. Pick other ranges for the ones that collide."
+    }
+  }
+}
+
 locals {
+  talos_api_source_security_groups = var.talos_api_source_security_groups == null ? var.kube_api_source_security_groups : var.talos_api_source_security_groups
+
+  # NOTE: Controllers with a public IP keep the Elastic IP endpoint unless the caller names a private API.
+  private_api_dns_name = var.private_api_dns_name != null ? var.private_api_dns_name : var.control_plane_public_ip_enabled ? null : "api.${var.cluster_name}.internal"
+
   # The NLB fronts the private API name, so callers without one get none
-  api_lb_enabled = var.api_load_balancer_enabled && var.private_api_dns_name != null
+  api_lb_enabled = var.api_load_balancer_enabled && local.private_api_dns_name != null
   # Indexed by position; entries are append-only once nodes exist
   control_plane_node_count = length(var.control_plane)
   control_plane_ip_set     = anytrue([for n in var.control_plane : n.private_ip != null])
 
-  private_api_zone_name = var.private_api_dns_name == null ? null : join(".", slice(split(".", var.private_api_dns_name), 1, length(split(".", var.private_api_dns_name))))
+  private_api_zone_name = local.private_api_dns_name == null ? null : join(".", slice(split(".", local.private_api_dns_name), 1, length(split(".", local.private_api_dns_name))))
 
   public_ip        = var.control_plane_public_ip_enabled ? aws_eip.api[0].public_ip : null
   api_host         = var.api_dns != null ? var.api_dns.name : coalesce(local.public_ip, var.control_plane[0].private_ip, "unset")
-  cluster_endpoint = var.private_api_dns_name == null ? "https://${local.api_host}:6443" : "https://${var.private_api_dns_name}:6443"
+  cluster_endpoint = local.private_api_dns_name == null ? "https://${local.api_host}:6443" : "https://${local.private_api_dns_name}:6443"
 
   # Keep the Elastic IP valid in the API server cert so clients pinned to it survive a switch to the DNS name
   api_san_patch = yamlencode({
     apiVersion    = "v1alpha1", kind = "KubeAPIServerConfig"
-    certExtraSANs = compact(distinct(concat([local.api_host, local.public_ip, var.private_api_dns_name, local.bootstrap_public_nlb_host], var.kube_api_extra_sans)))
+    certExtraSANs = compact(distinct(concat([local.api_host, local.public_ip, local.private_api_dns_name, local.bootstrap_public_nlb_host], var.kube_api_extra_sans)))
   })
 
+  # NOTE: Set from the first boot, independent of transport, so the switch to vpn finds the SAN and Talos listener in place.
+  private_talos_host = (
+    local.stable_api_hostname != null ? local.stable_api_hostname :
+    var.talos_api_endpoint == "" && var.control_plane[0].private_ip == null ? local.private_api_dns_name : null
+  )
   configured_talos_api_endpoint = (
     var.talos_access_transport == "bootstrap_public" ? local.bootstrap_public_host :
     var.talos_api_endpoint != "" ? var.talos_api_endpoint :
-    local.stable_api_hostname != null ? local.stable_api_hostname : var.control_plane[0].private_ip
+    local.private_talos_host != null ? local.private_talos_host : var.control_plane[0].private_ip
   )
   talos_api_endpoint = var.talos_api_endpoint == null ? aws_eip_association.api[0].public_ip : local.configured_talos_api_endpoint
 
-  talos_api_sans    = distinct(concat(compact([local.bootstrap_public_nlb_host, local.stable_api_hostname]), var.talos_api_extra_sans))
+  talos_api_sans    = distinct(concat(compact([local.bootstrap_public_nlb_host, local.private_talos_host]), var.talos_api_extra_sans))
   talos_api_patches = local.bootstrap_public_enabled || length(local.talos_api_sans) > 0 ? [yamlencode({ machine = { certSANs = local.talos_api_sans } })] : []
 
-  # Panfactum kube_cilium and kube_core_dns own networking and DNS, so Talos never deploys Flannel, kube-proxy or CoreDNS.
-  # Talos 1.14 rejects the legacy .cluster.coreDNS patch; KubeCoreDNSConfig is the supported switch.
+  # kube_cilium and kube_core_dns replace Flannel, kube-proxy and CoreDNS. Talos 1.14 rejects the legacy coreDNS patch.
   networking_disable_patches = [
     yamlencode({ apiVersion = "v1alpha1", kind = "KubeFlannelCNIConfig", "$patch" = "delete" }),
     yamlencode({ apiVersion = "v1alpha1", kind = "KubeProxyConfig", enabled = false }),
@@ -139,7 +164,7 @@ resource "aws_vpc_security_group_ingress_rule" "kube_api" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "talos_api_source" {
-  for_each                     = var.talos_api_source_security_groups
+  for_each                     = local.talos_api_source_security_groups
   security_group_id            = aws_security_group.nodes.id
   referenced_security_group_id = each.value
   ip_protocol                  = "tcp"
@@ -198,20 +223,24 @@ resource "aws_eip_association" "api" {
 }
 
 resource "aws_route53_zone" "private_api" {
-  count = var.private_api_dns_name == null ? 0 : 1
+  count = local.private_api_dns_name == null ? 0 : 1
   name  = local.private_api_zone_name
 
   vpc {
     vpc_id = var.vpc_id
   }
 
-  tags = data.pf_aws_tags.tags.tags
+  # NOTE: aws_tailnet_subnet_router discovers its split DNS domains by these two tags.
+  tags = merge(data.pf_aws_tags.tags.tags, {
+    "panfactum.com/split-dns-vpc"    = var.vpc_id
+    "panfactum.com/split-dns-domain" = local.private_api_zone_name
+  })
 }
 
 resource "aws_route53_record" "private_api" {
-  count   = var.private_api_dns_name == null ? 0 : 1
+  count   = local.private_api_dns_name == null ? 0 : 1
   zone_id = aws_route53_zone.private_api[0].zone_id
-  name    = var.private_api_dns_name
+  name    = local.private_api_dns_name
   type    = "A"
   ttl     = local.api_lb_enabled ? null : 30
   records = local.api_lb_enabled ? null : aws_instance.control_plane[*].private_ip
@@ -221,7 +250,7 @@ resource "aws_route53_record" "private_api" {
     content {
       name                   = aws_lb.api[0].dns_name
       zone_id                = aws_lb.api[0].zone_id
-      evaluate_target_health = local.stable_api_hostname == null
+      evaluate_target_health = local.private_talos_host == null
     }
   }
 }
@@ -396,7 +425,7 @@ locals {
         ]
       }
     })] : [],
-    # NOTE: Talos binds controller-manager and scheduler to 127.0.0.1 and etcd metrics to localhost; etcd only reads listen-metrics-urls at start (Talos 1.14 editing-machine-configuration doc).
+    # NOTE: Talos binds controller-manager and scheduler to 127.0.0.1, and etcd reads metrics URLs only at start.
     var.monitoring_enabled ? [
       yamlencode({ cluster = { etcd = { extraArgs = { "listen-metrics-urls" = "http://0.0.0.0:2381" } } } }),
       yamlencode({ apiVersion = "v1alpha1", kind = "KubeControllerManagerConfig", extraArgs = { "bind-address" = "0.0.0.0" } }),
@@ -446,8 +475,7 @@ data "talos_machine_configuration" "control_plane" {
   kubernetes_version = var.kube_version
   docs               = false # With docs/examples the config exceeds the 16 KB EC2 user data limit
   examples           = false
-  # The OIDC issuer rides in user data: a replaced controller that boots with the default issuer
-  # rejects valid tokens and issues tokens every other API server rejects until kubelet refreshes them.
+  # OIDC issuer must ride in user data, or a replaced controller issues tokens other API servers reject.
   config_patches = local.control_plane_patches
 }
 
@@ -462,30 +490,27 @@ data "talos_machine_configuration" "control_plane_runtime" {
   examples           = false
   config_patches = concat(
     local.control_plane_patches, local.etcd_ops_config_patches, local.talos_api_access_config_patches,
-    # NOTE: Runtime config only; user data is near the 16 KB EC2 limit. Talos applies acceptedCAs live without a reboot.
-    # NOTE: Talos joins acceptedCAs and the os CA with no separator, so a PEM without a final newline breaks apid and trustd.
+    # NOTE: Runtime config keeps user data under the 16 KB EC2 limit. Talos applies acceptedCAs live, without a reboot.
+    # NOTE: Talos joins acceptedCAs and the os CA with no separator, so a PEM missing its final newline breaks apid and trustd.
     length(var.accepted_client_cas) == 0 ? [] : [yamlencode({ machine = { acceptedCAs = [for pem in var.accepted_client_cas : { crt = base64encode("${trimspace(pem)}\n") }] } })],
   )
 }
 
-# Workers reach the bootstrap controller IP only without a private API name. The indirection
-# keeps worker configs free of aws_instance references, so adding controllers does not defer them.
+# The indirection keeps aws_instance references out of worker configs, so adding controllers does not defer them.
 resource "terraform_data" "worker_endpoint_ip" {
-  count = var.private_api_dns_name == null ? 1 : 0
+  count = local.private_api_dns_name == null ? 1 : 0
   input = aws_instance.control_plane[0].private_ip
 }
 
 locals {
-  worker_cluster_endpoint = var.private_api_dns_name == null ? "https://${one(terraform_data.worker_endpoint_ip[*].output)}:6443" : local.cluster_endpoint
+  worker_cluster_endpoint = local.private_api_dns_name == null ? "https://${one(terraform_data.worker_endpoint_ip[*].output)}:6443" : local.cluster_endpoint
 }
 
 ###########################################################################
 ## Nodes
 ###########################################################################
 
-# User data gives nodes their config at boot, so they skip unauthenticated maintenance mode.
-# Later config changes use the Talos API and upgrades use `talosctl upgrade`,
-# so ami and user_data changes are ignored here.
+# Boot config comes from user data. Later changes go through the Talos API, so ami and user_data are ignored.
 resource "aws_instance" "control_plane" {
   count                       = local.control_plane_node_count
   ami                         = data.aws_ami.talos.id
@@ -527,7 +552,7 @@ resource "aws_instance" "control_plane" {
     }
     # OpenTofu 1.8 variable validation cannot reference other variables
     precondition {
-      condition     = local.control_plane_node_count == 1 || var.private_api_dns_name != null
+      condition     = local.control_plane_node_count == 1 || local.private_api_dns_name != null
       error_message = "More than one control_plane entry requires private_api_dns_name."
     }
     precondition {
@@ -535,20 +560,20 @@ resource "aws_instance" "control_plane" {
       error_message = "bootstrap_public transport requires an enabled public load balancer and an empty talos_api_endpoint."
     }
     precondition {
-      condition     = !local.bootstrap_public_enabled || (!var.control_plane_public_ip_enabled && var.private_api_dns_name != null)
-      error_message = "bootstrap_public requires private controllers and private_api_dns_name."
+      condition     = !local.bootstrap_public_enabled || !var.control_plane_public_ip_enabled
+      error_message = "bootstrap_public requires private controllers."
     }
     precondition {
-      condition     = local.bootstrap_public_dns_zone_id == null || try(length(local.stable_api_hostname) <= 253 && can(regex("^([[:alnum:]]([[:alnum:]-]{0,61}[[:alnum:]])?\\.){2,}[[:alpha:]]([[:alnum:]-]{0,61}[[:alnum:]])?$", local.stable_api_hostname)), false)
-      error_message = "bootstrap_public.dns_zone_id requires a private_api_dns_name with at least three DNS labels."
+      condition     = local.bootstrap_public_dns_zone == null || try(length(local.stable_api_hostname) <= 253 && can(regex("^([[:alnum:]]([[:alnum:]-]{0,61}[[:alnum:]])?\\.){2,}[[:alpha:]]([[:alnum:]-]{0,61}[[:alnum:]])?$", local.stable_api_hostname)), false)
+      error_message = "bootstrap_public.dns_zone requires a private_api_dns_name with at least three DNS labels."
     }
     precondition {
-      condition     = var.talos_access_transport != "vpn" || var.talos_api_endpoint != "" || local.stable_api_hostname != null || local.control_plane_ip_set
-      error_message = "VPN access requires a control_plane private_ip, bootstrap_public.dns_zone_id, or an explicit talos_api_endpoint."
+      condition     = var.talos_access_transport != "vpn" || var.talos_api_endpoint != "" || local.private_talos_host != null || local.control_plane_ip_set
+      error_message = "VPN access requires private_api_dns_name, a control_plane private_ip, or an explicit talos_api_endpoint."
     }
     precondition {
-      condition     = var.control_plane_public_ip_enabled || (var.talos_api_endpoint != null && var.api_dns == null && (var.private_api_dns_name != null || local.control_plane_ip_set))
-      error_message = "control_plane_public_ip_enabled = false requires talos_api_endpoint, private_api_dns_name or a control_plane private_ip, and no api_dns."
+      condition     = var.control_plane_public_ip_enabled || (var.talos_api_endpoint != null && var.api_dns == null)
+      error_message = "control_plane_public_ip_enabled = false requires a non-null talos_api_endpoint and no api_dns."
     }
   }
 }
@@ -602,8 +627,7 @@ resource "talos_machine" "control_plane" {
     terraform_data.talos_upgrade,
   ]
 
-  # A replacement reuses the fixed IP, so node never changes; without this the new instance keeps
-  # user data only and its API server rejects tokens from the shared OIDC issuer.
+  # A replacement keeps the IP and node name, so re-apply config or its API server rejects shared OIDC tokens.
   lifecycle {
     # NOTE: Run OS changes through the serial controller upgrade instead of per-machine updates.
     ignore_changes       = [image]

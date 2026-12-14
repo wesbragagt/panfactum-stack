@@ -15,9 +15,10 @@ additional IAM permissions. Talos must have an appropriate credential provider
 configured to use this role for private ECR pulls; attaching the role alone does
 not configure registry authentication.
 
-Set `ecr_cache_prefixes` for kubelets that pull rewritten images through ECR
-pull-through caches. The worker and opt-in controller profiles can create
-repositories and import cache misses under those prefixes.
+`ecr_cache_prefixes` defaults to all five pull-through cache prefixes so kubelets
+can pull rewritten images through ECR. The worker and opt-in controller profiles
+can create repositories and import cache misses under those prefixes. Pass `[]`
+for read-only pulls.
 
 For the opt-in controller profile, `controller_additional_ecr_repositories`
 adds the three image-read actions for exact repository names in this account
@@ -29,4 +30,4 @@ images under a pull-through cache prefix.
 Pass `node_role_arn` to the Karpenter controller module and
 `node_instance_profile` to the Custom EC2NodeClass. Pod AWS access should use the
 cluster's scoped OIDC service account roles. The EC2 role deliberately contains no
-EKS, SSM, CNI or broad node managed policies.
+EKS, CNI or broad node managed policies.

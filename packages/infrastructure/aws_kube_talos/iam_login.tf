@@ -15,7 +15,7 @@ locals {
       "pf:restricted-readers" = var.extra_principal_arns.restricted_readers
     } : [for arn in arns : { arn = arn, group = group }]
   ])
-  # NOTE: An ARN listed in two places, including the root ARN, fails with a duplicate key, as aws_eks fails on a duplicate access entry, instead of silently picking a group.
+  # NOTE: A duplicate ARN fails like a duplicate aws_eks access entry, instead of silently picking a group.
   iam_login_role_groups = {
     for pair in concat(
       flatten([for role in local.iam_login_roles : [for arn in role.arns : { arn = arn, group = role.group }]]),

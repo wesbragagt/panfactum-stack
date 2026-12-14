@@ -46,10 +46,10 @@ A new cluster on a shared VPC bootstraps over public endpoints, cuts over to pri
 For direct access from a routed runner, set `talos_access_transport = "vpn"`
 and provide fixed controller private IPs. The module uses the first
 `control_plane` entry. Give the runner's security group Talos
-ingress through `talos_api_source_security_groups`.
-`kube_api_source_security_groups` grants Kubernetes ingress separately. Both
-maps take stable caller-chosen keys and security group IDs as values. Keep
-`private_api_dns_name` for the Kubernetes API endpoint. An explicit
+ingress through `kube_api_source_security_groups`, which also opens Talos
+TCP 50000 unless `talos_api_source_security_groups` is set to give the Talos
+API a different list. Both maps take stable caller-chosen keys and security group IDs as values. The
+Kubernetes API endpoint is the private API name. An explicit
 `talos_api_endpoint` overrides the transport's derived endpoint.
 
 For a first direct apply, use a runner with the route already established and
@@ -64,9 +64,14 @@ the listener at `localhost:7445`. For `kube_cilium`, set
 `cluster_type = "talos"` and leave the API host and port overrides unset
 so Cilium uses the local listener.
 
-Set `private_api_dns_name` before bootstrapping. The module includes the
-hostname in the API certificate and creates a private A record with the
-controller IPs. Off-node Kubernetes clients connect to that hostname on
+Private controllers get the private API name `api.<cluster_name>.internal`
+unless `private_api_dns_name` overrides it. The module includes the
+hostname in the API certificate and creates a private record for it. It tags
+the private zone with `panfactum.com/split-dns-vpc` and
+`panfactum.com/split-dns-domain`, so `aws_tailnet_subnet_router` adds it to
+tailnet split DNS. When `control_plane[0].private_ip` is unset, the VPN
+transport also uses that name for the Talos API, so the module adds it to the
+Talos API certificate and the internal load balancer from the first apply. Off-node Kubernetes clients connect to that hostname on
 TCP 6443. They need their own connection retries. Keep direct Talos
 management on TCP 50000 for configuration and etcd bootstrap.
 
@@ -78,13 +83,14 @@ IPs regardless of health.
 
 ### API load balancer
 
-When `private_api_dns_name` is set, the module puts an internal network load
-balancer in front of the controllers. Set `api_load_balancer_enabled = false`
+The module puts an internal network load balancer in front of the
+controllers. Set `api_load_balancer_enabled = false`
 to keep the A record with controller IPs. It listens on
 TCP 6443 across the controller subnets and health-checks each controller with
 HTTPS `/readyz`, so it stops sending traffic to one that accepts TCP but is
 not ready. The private A record becomes an alias to the load balancer. The
-Talos API on TCP 50000 stays off it. The target group turns off client IP
+Talos API on TCP 50000 joins it only when the private name is the Talos
+endpoint. The target group turns off client IP
 preservation so a node can reach itself through the load balancer. The module
 adds a load balancer security group and lets it reach the node security
 group on 6443. Clients outside the nodes need their source in
@@ -132,10 +138,7 @@ This module replaces `aws_eks`. It needs Talos-only setup before the apply.
      vpc_id                           = dependency.vpc.outputs.vpc_id
      secrets_bundle                   = yamldecode(sops_decrypt_file("${get_terragrunt_dir()}/talos-secrets.yaml"))
      control_plane_public_ip_enabled  = false
-     private_api_dns_name             = "api.my-cluster.internal"
-     talos_access_transport           = include.panfactum.locals.talos_transport
      kube_api_source_security_groups  = { tailscale = dependency.router.outputs.security_group_id }
-     talos_api_source_security_groups = { tailscale = dependency.router.outputs.security_group_id }
      control_plane = [
        { subnet = "PRIVATE_A", private_ip = "10.0.64.10" },
        { subnet = "PRIVATE_B", private_ip = "10.0.128.10" },
@@ -148,12 +151,13 @@ This module replaces `aws_eks`. It needs Talos-only setup before the apply.
    and `dependency.router.config_path` at the VPN subnet router. Set
    `talos_transport_enabled: true` in the region metadata so
    `talos_transport` resolves to the registered transport, or to `vpn` in CI.
-   Without that flag `talos_transport` is empty and the module rejects it,
+   The Panfactum include passes `talos_access_transport` when the flag is set.
+   Without it the input is missing and the module rejects it,
    because `talos_access_transport` is required and accepts only `vpn` or
    `bootstrap_public`. For a first apply without a VPN route, export `PF_TALOS_TRANSPORT=bootstrap_public` as the
    [Talos bootstrap guide](../../../../../docs/talos-new-cluster-bootstrap.md#public-bootstrap-before-vpn) describes.
 
-   The Talos provider connects to the endpoint that `talos_access_transport` selects. Cluster nodes need a separate private Kubernetes endpoint. `private_api_dns_name` creates a private hosted zone and an API record for the controllers. Use a unique parent domain per cluster in a shared VPC, such as `api.a.internal` and `api.b.internal`. A single-controller cluster can use a fixed `control_plane` `private_ip` in place of private DNS.
+   The Talos provider connects to the endpoint that `talos_access_transport` selects. Cluster nodes need a separate private Kubernetes endpoint. The module creates the private hosted zone `<cluster_name>.internal` and the record `api.<cluster_name>.internal` for the controllers, so each cluster in a shared VPC gets its own parent domain. Set `private_api_dns_name` only to override that name.
 
    No Terragrunt hook registers the cluster. Step 4 registers it after the first apply and retires the registration after a destroy.
 
@@ -185,7 +189,7 @@ Bootstrap mode. Set `bootstrap_mode_enabled = true` (default `false`) to let a n
 
 Upscale. To start small and reach HA:
 
-1. Bootstrap with one `control_plane` entry and `private_api_dns_name` set, so the API name already exists.
+1. Bootstrap with one `control_plane` entry. Private controllers always have the API name.
 2. Plan the subnets and addresses of all 3 (or 5) controllers now. Each subnet name may appear only once.
 3. Append two entries to `control_plane` and apply, as in "Grow 1 to 3 to 5". The module snapshots etcd to S3 first, then adds the new controllers.
 4. To give a controller more CPU or memory, change its entry's `instance_type` and apply, one controller at a time, as in "Resize one controller at a time".
@@ -384,7 +388,7 @@ Stay on the same CPU architecture (for example t4g to m7g, both arm64). A type w
 
 ### Grow 1 to 3 to 5
 
-1. Set `private_api_dns_name` if it is unset, and apply.
+1. For controllers with a public IP, set `private_api_dns_name` if it is unset, and apply.
 2. Append entries to `control_plane` until it has 3 (or 5).
 3. Add `etcd_pre_membership_snapshot_kubeconfig = get_env("KUBECONFIG")` to the caller's `inputs` for this apply, and remove it afterward. `KUBECONFIG` must name a kubeconfig that reaches the cluster and has a context named after it. The module first runs the pre-join etcd snapshot, then creates the new controllers. Talos joins each one as a learner and promotes it.
 4. Check that `etcd members` lists every controller.
@@ -554,7 +558,7 @@ python3 scripts/verify_factory_image.py --installer-image "$installer" \
   --extension siderolabs/ecr-credential-provider
 ```
 
-`scripts/verify_talos.py` checks the running controllers. It confirms the Talos version, schematic, extensions, machine stage and etcd health on each node. With `--ecr-image`, it also checks the kubelet ECR credential provider. It then starts one host-network Pod per node in `kube-system` that pulls the image with `imagePullPolicy: Always`, and deletes the Pod. Use an image in a repository the controller instance profile can read, such as a pull-through cache prefix from `controller_identity.ecr_cache_prefixes`. Pin it by digest. The check runs before CNI and Karpenter exist.
+`scripts/verify_talos.py` checks the running controllers. It confirms the Talos version, schematic, extensions, machine stage and etcd health on each node. With `--ecr-image`, it also checks the kubelet ECR credential provider flag in the `KubeletSpec` resource. Talos marks that resource sensitive, so pass an `os:admin` talosconfig, such as the break-glass output below or `pf-update-kube-talos --talosconfig --role os:admin <context>`. With another role, the check fails with `unreadable, needs an os:admin talosconfig` and the `PermissionDenied` error. It then starts one host-network Pod per node in `kube-system` that pulls the image with `imagePullPolicy: Always`, and deletes the Pod. Use an image in a repository the controller instance profile can read, such as a pull-through cache prefix from `controller_identity.ecr_cache_prefixes`. Pin it by digest. The check runs before CNI and Karpenter exist.
 
 ```sh
 terragrunt output -raw talosconfig > talosconfig && chmod 600 talosconfig
@@ -572,10 +576,11 @@ python3 scripts/verify_talos.py --talosconfig talosconfig \
 - Networking: Talos never deploys Flannel, kube-proxy or CoreDNS. The controller machine config always deletes the Flannel config and disables kube-proxy and the Talos CoreDNS, because Panfactum `kube_cilium` and `kube_core_dns` deploy networking and DNS. There is no input to change this.
 - Talos sets kubelet `cloud-provider=external`, applies `pod_subnets` and `service_subnets`, and outputs `controller_provider_ids` for `kube_aws_ccm`. It does not install AWS CCM; apply `kube_aws_ccm` after `kube_cilium`. Use a worker instance profile in the Karpenter node pools for Cilium ENI IPAM.
 - Short-name AWS controllers: the `kube_aws_ccm` apply needs `kubectl` and the operator's kubeconfig. The module matches controller Nodes by EC2 private IP and fills an empty `spec.providerID` on its first apply and when each instance changes. The apply fails if the Node has a different ID. See "Replace a dead controller".
-- Controllers: `control_plane` is a list of `{ subnet, private_ip, instance_type }` with 1, 3 or 5 entries; more than 1 needs `private_api_dns_name`. `subnet` is required and must be unique. `private_ip` defaults to null, so AWS assigns one. `instance_type` defaults to `t4g.medium`. The default is one controller in `PRIVATE_A`. State is keyed by list position, so the list is append-only. Growing from 1 to 3 controllers appends two entries; see "Controller runbook". Reordering or removing an entry replaces nodes. The first entry bootstraps `talos_cluster` and serves the kubeconfig.
+- The `pod_subnets` and `service_subnets` defaults (`10.244.0.0/16`, `10.96.0.0/12`) are cluster-internal. `kube_cilium` uses ENI IPAM on Talos, so pods take VPC IPs. The plan fails if either range overlaps the VPC CIDRs. Override only to avoid another routed network.
+- Controllers: `control_plane` is a list of `{ subnet, private_ip, instance_type }` with 1, 3 or 5 entries; more than 1 needs a private API name, which private controllers always have. `subnet` is required and must be unique. `private_ip` defaults to null, so AWS assigns one. `instance_type` defaults to `t4g.medium`. The default is one controller in `PRIVATE_A`. State is keyed by list position, so the list is append-only. Growing from 1 to 3 controllers appends two entries; see "Controller runbook". Reordering or removing an entry replaces nodes. The first entry bootstraps `talos_cluster` and serves the kubeconfig.
 - Controller class: controllers get the label `panfactum.com/class=controller` and the taint `controller=true:NoSchedule`, the same as `aws_eks`. Only pods that tolerate that taint run there: Panfactum cluster services such as Karpenter, Cilium, CoreDNS, cert-manager, Kyverno and Vault. Karpenter also selects `panfactum.com/class=controller`, so it needs at least one controller in this class. `control_plane_workloads_enabled` defaults to `true`. Setting it to `false` keeps the default Talos control-plane taint and drops the label.
 - Karpenter owns the worker role and instance profile. Follow the [worker IAM transfer](../../../../../docs/talos-new-cluster-bootstrap.md#transfer-existing-worker-iam) for an existing cluster.
-- Controller identity: `controller_identity.controller_instance_profile_enabled` defaults to `true` and creates and attaches a controller profile, which the kubelet ECR credential provider needs. An explicit `controller_instance_profile` takes precedence. Use `controller_identity` to set the IAM name prefix and the exact ECR repositories or cache prefixes.
+- Controller identity: `controller_identity.controller_instance_profile_enabled` defaults to `true` and creates and attaches a controller profile, which the kubelet ECR credential provider needs. An explicit `controller_instance_profile` takes precedence. `controller_identity.ecr_cache_prefixes` defaults to all five pull-through cache prefixes. Set a narrower set or `[]` to limit it. Use `controller_identity` to set the IAM name prefix and the exact ECR repositories.
 - Images: pass `ami_id` and the matching `image_factory_schematic_id` or `installer_image` for a custom Talos AMI.
 - OIDC: the module creates the `<cluster_name>-oidc-<account_id>` bucket and configures the API server issuer. Planning needs Python 3 and OpenSSL. Rotating the service-account signing key needs a separate procedure that keeps old keys until their tokens expire.
 - Public controllers: set `control_plane_public_ip_enabled = true`, choose PUBLIC subnets, and set `talos_api_allowed_cidrs` and `kube_api_allowed_cidrs`. Set `talos_api_endpoint = null` to reach Talos through the Elastic IP.

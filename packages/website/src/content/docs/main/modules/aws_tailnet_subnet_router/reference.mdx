@@ -8,17 +8,9 @@ The following input variables are supported:
 
 ### advertised\_routes
 
-Description: CIDRs the routers advertise to the tailnet. The VPC resolver /32 is added when split\_dns\_domains is set.
+Description: CIDRs the routers advertise to the tailnet. The VPC resolver /32 is added when any split DNS domain is set or discovered.
 
 Type: `list(string)`
-
-Default: n/a
-
-### backend
-
-Description: Control server backend, either tailscale or headscale.
-
-Type: `string`
 
 Default: n/a
 
@@ -29,21 +21,6 @@ Description: Run two routers advertising the same routes. The first two subnets 
 Type: `bool`
 
 Default: `false`
-
-### headscale
-
-Description: Headscale server configuration. Required when backend is headscale.
-
-Type:
-
-```hcl
-object({
-    hostname = string
-    zone_id  = string
-  })
-```
-
-Default: `null`
 
 ### instance\_type
 
@@ -71,7 +48,7 @@ Default: `true`
 
 ### split\_dns\_domains
 
-Description: Domains (such as Route53 private zones) that tailnet clients resolve through the VPC resolver.
+Description: Extra domains that tailnet clients resolve through the VPC resolver. The module also adds every Route 53 zone tagged panfactum.com/split-dns-vpc with this VPC ID, using its panfactum.com/split-dns-domain tag; aws\_kube\_talos tags its private API zone this way.
 
 Type: `list(string)`
 
@@ -94,11 +71,11 @@ Default:
 
 ### tailscale\_oauth\_client\_secret
 
-Description: OAuth client secret (tskey-client-...) with the auth\_keys scope. Routers read it from SSM at boot to mint their own ephemeral keys.
+Description: OAuth client secret (tskey-client-...) with the auth\_keys scope. The module encrypts it with a per-router KMS key and routers decrypt it at boot to mint their own ephemeral keys.
 
 Type: `string`
 
-Default: `null`
+Default: n/a
 
 ### tailscale\_tag
 
@@ -128,17 +105,9 @@ Description: Routes the routers advertise, including the VPC resolver when split
 
 Description: Tailscale hostnames of the routers.
 
-### managed\_headscale
-
-Description: Managed Headscale login URL and EC2 instance ID for Systems Manager access.
-
 ### security\_group\_id
 
 Description: Router security group. Allow it on targets whose security groups restrict sources, such as the Kubernetes and Talos APIs.
-
-### split\_dns\_nameservers
-
-Description: Private domain to VPC resolver mappings. Configure these on the Headscale server when using Headscale.
 
 ## Providers
 

@@ -18,9 +18,9 @@ variable "cluster_name" {
 }
 
 variable "ecr_cache_prefixes" {
-  description = "Opt-in first-import/create access to existing account/region pull-through cache prefixes; empty preserves read-only defaults."
+  description = "First-import/create access to existing account/region pull-through cache prefixes. Defaults to all five prefixes; pass [] for read-only pulls."
   type        = set(string)
-  default     = []
+  default     = ["github", "docker-hub", "quay", "kubernetes", "ecr-public"]
   validation {
     condition     = alltrue([for prefix in var.ecr_cache_prefixes : contains(["github", "docker-hub", "quay", "kubernetes", "ecr-public"], prefix)])
     error_message = "Only the five established pull-through cache prefixes are allowed."

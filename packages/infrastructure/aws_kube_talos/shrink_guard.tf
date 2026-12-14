@@ -1,5 +1,4 @@
-# Positions at or above the desired count are about to be destroyed. Count is 0 when none can
-# exist (5 is the maximum), so normal plans make no EC2 call and the filter never gets an empty list.
+# Positions at or above the desired count are destroyed. Count is 0 at the 5-node cap, so normal plans make no EC2 call.
 data "aws_instances" "removed_control_plane" {
   count = local.control_plane_node_count < 5 ? 1 : 0
   filter {
@@ -19,8 +18,7 @@ data "aws_lb" "bootstrap_public_shrink" {
   tags  = { Name = "${var.cluster_name}-bootstrap-public" }
 }
 
-# Destroying a voting etcd member loses quorum, so the plan fails (also when talosctl cannot
-# list members) instead of relying on the operator remembering `etcd leave`.
+# Destroying a voting etcd member loses quorum, so the plan must fail, even when talosctl cannot list members.
 data "external" "etcd_members" {
   count   = length(local.removed_control_plane_ips) > 0 ? 1 : 0
   program = ["python3", "${path.module}/scripts/etcd_members.py"]

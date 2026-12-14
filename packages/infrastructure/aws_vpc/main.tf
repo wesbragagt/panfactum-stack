@@ -131,9 +131,7 @@ locals {
   public_subnets     = { for name, subnet in local.subnets : name => subnet if subnet.public }
   private_subnets    = { for name, subnet in local.subnets : name => subnet if contains(keys(local.nat_associations), name) }
 
-  # We omit some tags that change frequently from node group
-  # instances b/c changing these tags forces the nodes to roll
-  # which is a disruptive and time consuming operation
+  # Frequently changing tags are omitted, since changing them forces node groups to roll.
   instance_tags = {
     for k, v in data.pf_aws_tags.tags.tags : k => v if !contains([
       "panfactum.com/stack-commit",
@@ -203,7 +201,7 @@ resource "aws_vpc_endpoint" "s3" {
   vpc_id          = aws_vpc.main.id
   service_name    = "com.amazonaws.${data.aws_region.region.region}.s3"
   route_table_ids = [for table in aws_route_table.tables : table.id]
-  tags            = merge(data.pf_aws_tags.tags.tags, { Name = "S3-endpoint-${aws_vpc.main.id}}" })
+  tags            = merge(data.pf_aws_tags.tags.tags, { Name = "S3-endpoint-${aws_vpc.main.id}" })
 }
 
 ##########################################################################
@@ -237,13 +235,7 @@ resource "aws_subnet" "subnets" {
 ##########################################################################
 ## NATs
 ##
-## We use the https://github.com/AndrewGuenther/fck-nat project to lower
-## our egress costs. However, we heavily modify the userscript to provide
-## enhanced functionality.
-##
-## Note this does sacrifice some high availability as outbound traffic will
-## be temporarily halted when these instances restart. Additionally, our egress
-## traffic limit is capped at 5 Gbs.
+## NOTE: fck-nat (modified user data) cuts egress cost; egress pauses on restart and caps at 5 Gbps.
 ##########################################################################
 
 data "aws_iam_policy_document" "nat_policy" {
@@ -361,9 +353,7 @@ data "aws_ami" "fck_nat" {
     values = ["arm64"]
   }
 
-  # This ensures the AMI won't update unless we explicitly allow it
-  # as changing the AMI will force the instances to update which might cause
-  # a service disruption
+  # Pinned so a new AMI cannot roll instances and disrupt service until we change the date.
   filter {
     name   = "creation-date"
     values = ["2026-01-26*"]
@@ -382,7 +372,7 @@ resource "aws_launch_template" "nats" {
     arn = aws_iam_instance_profile.nat.arn
   }
   vpc_security_group_ids = [aws_security_group.nats[each.key].id]
-  user_data = base64encode(templatefile("nat_user_data.sh", {
+  user_data = base64encode(templatefile("${path.module}/nat_user_data.sh", {
     ENI_ID            = aws_network_interface.nats[each.key].id
     EIP_ALLOCATION_ID = aws_eip.nat_ips[each.key].allocation_id
   }))
@@ -440,9 +430,7 @@ resource "aws_autoscaling_group" "nats" {
   }
   vpc_zone_identifier = [aws_subnet.subnets[each.key].id]
 
-  // There is necessary as there is a race condition in the AWS backend
-  // that can occasionally cause a temporary, harmless error
-  // that is resolved by simply continuing to wait instead of immediately exiting
+  // The AWS backend has a race that can return a temporary, harmless error, so keep waiting instead of exiting.
   ignore_failed_scaling_activities = true
 }
 
@@ -466,11 +454,6 @@ resource "aws_iam_role" "test" {
   assume_role_policy = data.aws_iam_policy_document.test_assume_role_policy.json
   description        = "Role for network test instances"
   tags               = data.pf_aws_tags.tags.tags
-}
-
-resource "aws_iam_role_policy_attachment" "node_group_ssm" {
-  role       = aws_iam_role.test.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_instance_profile" "test" {
@@ -572,9 +555,7 @@ resource "aws_autoscaling_group" "test" {
   }
   vpc_zone_identifier = [aws_subnet.subnets[each.key].id]
 
-  // There is necessary as there is a race condition in the AWS backend
-  // that can occasionally cause a temporary, harmless error
-  // that is resolved by simply continuing to wait instead of immediately exiting
+  // The AWS backend has a race that can return a temporary, harmless error, so keep waiting instead of exiting.
   ignore_failed_scaling_activities = true
 }
 
