@@ -7,7 +7,7 @@ views:
       - CAPACITY:.metadata.labels['karpenter\.sh/capacity-type','node\.kubernetes\.io/lifecycle']
       - ROLE:.metadata.labels.node\.kubernetes\.io/role
       - INSTANCE:.metadata.labels.node\.kubernetes\.io/instance-type
-      - ARCH:.metadata.labels.kubernetes\.io/arch
+      - ARCH|S
       - ZONE:.metadata.labels.topology\.kubernetes\.io/zone
       - CPU
       - CPU/A
