@@ -66,6 +66,7 @@ async function mock() {
       if (status) return new Response(null, { status });
       return Response.json({ permission: (scenario === "rerun" || (scenario.startsWith("suite") && scenario !== "suite-read")) ? "write" : "read" });
     }
+    if (scenario.startsWith("fail") && path.includes("/pulls/")) throw new Error("boom fake-installation-token");
     if (path.includes("/compare/")) return Response.json({ files: [{ filename: "README.md" }] });
     if (path.endsWith("/contents/.argo/workflows")) return Response.json([{ type: "file", name: "image.yaml", path: file }]);
     if (path.endsWith("/contents/" + file)) return Response.json({ content: Buffer.from(source).toString("base64") });
@@ -88,16 +89,17 @@ function dispatch(scenario) {
     encoding: "utf8",
     env: {
       ...process.env,
-      SCENARIO: scenario, SOURCE: JSON.stringify(scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
+      SCENARIO: scenario, SOURCE: JSON.stringify(scenario.startsWith("fail") ? { name: "pr-tests", on: { pull_request: { paths: ["x/**"] } }, jobs: { test: source.jobs.test } } : scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: { image: "docker:28-cli", docker: true, steps: [{ run: "true" }] } },
       } : scenario === "untrusted-repo" ? { ...source, on: { push: {} } } : ["pr", "pr-second", "pr-nodelivery", "pr-duplicate", "pr-race", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: source.jobs.test },
       } : source), PUBLICATION: publication.id, HEAD_SHA: sha,
       DISPATCH_URL: new URL("../scripts/dispatch.mjs", import.meta.url).href,
       REPO: scenario === "untrusted-repo" ? "owner/other" : "owner/repo", REF: scenario === "wrong-ref" ? "refs/heads/untrusted" : ref,
-      EVENT: scenario.startsWith("suite") ? "check_suite" : scenario.startsWith("pr") ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
+      EVENT: scenario.startsWith("suite") ? "check_suite" : scenario.startsWith("pr") || scenario.startsWith("fail") ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
       PR_NUMBER: "7", ACTION: "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
       DELIVERY: scenario === "pr-nodelivery" ? "" : ["suite-second", "pr-second"].includes(scenario) ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
+      DISPATCH_ATTEMPT: { "fail-first": "0", "fail-middle": "1", "fail-last": "2" }[scenario] ?? "", DISPATCH_RETRY_LIMIT: "2",
       BEFORE_SHA: scenario === "path" ? "b".repeat(40) : "0".repeat(40),
       ARGO_URL: "https://argo.example", NAMESPACE: "cicd", CHECK_RUN_ID: "123", SENDER: "actor", GITHUB_APP_ID: "1",
       FILES_OVERRIDE: scenario === "override" ? JSON.stringify(source) : "",
@@ -112,8 +114,13 @@ function dispatch(scenario) {
   if (/^rerun-(503|429|network|malformed)$/.test(scenario)) {
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /permission lookup failed/);
-    assert.doesNotMatch(result.stdout, /^(WORKFLOW|CHECK) /m);
+    assert.doesNotMatch(result.stdout, /^WORKFLOW /m);
+    assert.deepEqual(result.stdout.match(/^CHECK .*$/gm)?.map((line) => JSON.parse(line.slice(6)).name), ["argo / dispatch"]);
     return;
+  }
+  if (scenario.startsWith("fail")) {
+    assert.equal(result.status, 1);
+    return result.stdout;
   }
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /fake-kube-token|fake-installation-token|BEGIN PRIVATE KEY/);
@@ -237,6 +244,20 @@ test("queued check summary links to this workflow and suite retries use their ow
   assert.equal(registration.details_url, `https://argo.example/workflows/cicd/${retry.metadata.name}`);
   assert.equal(reporterUrl, registration.details_url);
   assert.notEqual(check.details_url, reporterUrl);
+});
+
+test("a dispatch error posts one failure check, only on the last attempt, without secrets", () => {
+  const checks = (scenario) => dispatch(scenario).split("\n").filter((line) => line.startsWith("CHECK ")).map((line) => line.slice(6));
+  assert.deepEqual(checks("fail-first"), []);
+  assert.deepEqual(checks("fail-middle"), []);
+  const [body, ...rest] = checks("fail-last");
+  assert.equal(rest.length, 0);
+  assert.deepEqual(JSON.parse(body), {
+    head_sha: sha, name: "argo / dispatch", status: "completed", conclusion: "failure",
+    output: { title: "❌ Dispatch failed", summary: "    boom ***" },
+  });
+  assert.doesNotMatch(body, /fake-installation-token|BEGIN PRIVATE KEY/);
+  assert.deepEqual(checks("fail"), [body]);
 });
 
 test("invalid workflow reports use the failed check icon", () => {

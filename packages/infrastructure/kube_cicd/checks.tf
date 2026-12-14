@@ -10,6 +10,8 @@ locals {
     containers     = [{ name = "wait", resources = { requests = { memory = "128Mi" }, limits = { memory = "256Mi" } } }]
   })
 
+  dispatch_retry_limit = 2
+
   # NOTE: the Sensor passes only these event fields; the dispatcher reads everything else from GitHub.
   dispatch_parameters = ["repo", "event", "action", "ref", "base_ref", "head_sha", "before_sha", "pr_number", "check_run_id", "check_suite_id", "sender", "sender_type", "delivery"]
 }
@@ -162,6 +164,11 @@ resource "kubectl_manifest" "dispatch_template" {
       }
       templates = [{
         name = "dispatch"
+        retryStrategy = {
+          limit       = local.dispatch_retry_limit
+          retryPolicy = "Always"
+          backoff     = { duration = "10s", factor = 2, maxDuration = "5m" }
+        }
         inputs = {
           parameters = [for name in concat(local.dispatch_parameters, ["files_override"]) : { name = name }]
         }
@@ -194,6 +201,8 @@ resource "kubectl_manifest" "dispatch_template" {
               BUILD_COORDINATOR_ACCOUNT  = try(kubernetes_service_account.build_coordinator[0].metadata[0].name, "")
               DOCKER_CLI_IMAGE           = local.docker_cli_image
               DOCKER_DAEMON_IMAGE        = local.docker_daemon_image
+              DISPATCH_ATTEMPT           = "{{retries}}"
+              DISPATCH_RETRY_LIMIT       = tostring(local.dispatch_retry_limit)
             } : { name = name, value = value }],
           )
           volumeMounts = [{ name = "scripts", mountPath = "/scripts" }]
