@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { repoToken, request } from "./github.mjs";
 import { parse } from "./yaml.mjs";
-import { createBuildRequest, createsImage, isCommitSha, matchesWorkflow, validateWorkflow } from "./workflow-contract.mjs";
+import { createBuildRequest, createsImage, DEPLOY_SKIP_REASON, isCommitSha, isDeployEvent, matchesWorkflow, validateWorkflow } from "./workflow-contract.mjs";
 
 const env = process.env;
 const repo = env.REPO;
@@ -112,7 +112,7 @@ async function readFiles() {
 
 const checkRun = (body) => gh(`/repos/${repo}/check-runs`, { method: "POST", body: { head_sha: event.sha, ...body } });
 
-function render(doc, file, name, checkRuns, build, origin, deferred = Boolean(build)) {
+function render(doc, file, name, checkRuns, build, origin, deferred = Boolean(build), skipped) {
   const appEnv = ["app_id", "installation_id", "private_key"].map((key) => ({
     name: { app_id: "GITHUB_APP_ID", installation_id: "GITHUB_INSTALLATION_ID", private_key: "GITHUB_APP_PRIVATE_KEY" }[key],
     valueFrom: { secretKeyRef: { name: "github-app", key } },
@@ -140,6 +140,7 @@ function render(doc, file, name, checkRuns, build, origin, deferred = Boolean(bu
         { name: "IMAGE_REFERENCE", value: build ? `${build.repository}:${build.tag}` : "" },
         { name: "DEFERRED_CHECKS", value: deferred ? "true" : "" },
         { name: "CHECK_RUNS", value: deferred ? "" : JSON.stringify(checkRuns) },
+        { name: "SKIPPED_JOBS", value: skipped ? JSON.stringify({ [skipped]: DEPLOY_SKIP_REASON }) : "" },
         { name: "WORKFLOW_NAME", value: "{{workflow.name}}" },
         { name: "NAMESPACE", value: env.NAMESPACE },
         { name: "NODE_EXTRA_CA_CERTS", value: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt" },
@@ -260,6 +261,7 @@ function render(doc, file, name, checkRuns, build, origin, deferred = Boolean(bu
               ...jobs.map(([job, spec]) => ({
               name: job,
               template: `job-${job}`,
+              ...(job === skipped ? { when: "false" } : {}),
               ...(deferred || spec.needs?.length ? {
                 depends: [...(deferred ? [registration] : []), ...(spec.needs ?? [])].map((n) => `${n}.Succeeded`).join(" && "),
               } : {}),
@@ -275,7 +277,8 @@ function render(doc, file, name, checkRuns, build, origin, deferred = Boolean(bu
           const input = spec.build ? null : jobInput(spec);
           return [{
             name: `job-${job}`,
-            ...(spec.build ? buildStep() : spec.docker ? dockerStep(job, input) : {
+            // NOTE: a skipped deploy job never runs, but Argo still needs a template for its DAG task.
+            ...(job === skipped ? { container: { image: env.NODE_IMAGE, command: ["true"] } } : spec.build ? buildStep() : spec.docker ? dockerStep(job, input) : {
               metadata: { labels: { "cicd.homelab/isolated-job": "true" } },
               nodeSelector: { "kubernetes.io/arch": "amd64", "karpenter.sh/nodepool": "kata-cicd" },
               tolerations: [{ key: "workflow", operator: "Equal", value: "true", effect: "NoSchedule" }],
@@ -349,7 +352,10 @@ async function dispatch(retryGroup) {
       continue;
     }
     let build;
-    if (createsImage(doc)) {
+    let skipped;
+    if (createsImage(doc) && !isDeployEvent(event)) {
+      skipped = Object.keys(doc.jobs).find((job) => doc.jobs[job].build);
+    } else if (createsImage(doc)) {
       if (env.FILES_OVERRIDE || !config) {
         invalid.push(`${path}: image publication is unavailable for this dispatch`);
         continue;
@@ -380,10 +386,10 @@ async function dispatch(retryGroup) {
           run.status === "completed" && ["success", "failure", "cancelled", "timed_out"].includes(run.conclusion))) continue;
       if (!build || (rerun && JSON.parse(rerun.external_id).publication !== build.id)) continue;
     }
-    matched.push({ doc, path, build });
+    matched.push({ doc, path, build, skipped });
   }
 
-  for (const { doc, path, build } of matched) {
+  for (const { doc, path, build, skipped } of matched) {
     if (build && matched.filter((entry) => entry.build?.id === build.id).length > 1) {
       invalid.push(`${path}: multiple workflows target the same immutable image tag`);
       continue;
@@ -416,7 +422,7 @@ async function dispatch(retryGroup) {
       checkRuns[job] = run.id;
     }
     try {
-      const response = await workflowRequest(null, render(doc, path, name, checkRuns, build, origin, deferred));
+      const response = await workflowRequest(null, render(doc, path, name, checkRuns, build, origin, deferred, skipped));
       if (response.status === 409 && deferred) {
         console.log(`${path}: already dispatched as ${name}`);
         continue;

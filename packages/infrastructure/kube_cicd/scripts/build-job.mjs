@@ -92,6 +92,9 @@ async function checkout() {
   const git = (args, options) => run("git", ["-C", path, ...args], options);
   mkdirSync(path);
   try {
+    await run("sh", ["/scripts/on-main.sh", `https://github.com/${build.repo}.git`, build.sha], {
+      env: { PATH: env.PATH, HOME: scratch, GIT_PASSWORD: token },
+    });
     await git(["init", "--quiet"]);
     await git(["-c", "credential.helper=", "-c", 'credential.helper=!f() { printf "username=x-access-token\\npassword=%s\\n" "$CHECKOUT_TOKEN"; }; f',
       "fetch", "--quiet", "--depth=1", "--no-tags", `https://github.com/${build.repo}.git`, build.sha], {

@@ -139,7 +139,7 @@ resource "kubectl_manifest" "tf_apply" {
           container = merge(local.tf_runner_container, {
             args         = ["clone"]
             workingDir   = "/work"
-            volumeMounts = concat(local.tf_runner_container.volumeMounts, [{ name = "github", mountPath = "/github" }])
+            volumeMounts = concat(local.tf_runner_container.volumeMounts, [{ name = "github", mountPath = "/github" }, { name = "cicd-scripts", mountPath = "/cicd-scripts" }])
           })
         },
         {

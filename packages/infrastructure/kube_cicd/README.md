@@ -18,10 +18,9 @@ Test the dispatcher without a push by submitting `cicd-dispatch` with `files_ove
 
 Each project can add these fields to its `build` and `ecr` settings:
 
-1. `on_event.enabled`: creates Sensor `push-<key>`, which submits the build for `body.after` (the pushed SHA, never the branch). The default `false` means manual builds only.
-2. `on_event.branches`: pushes to these branches trigger the Sensor. Default `["main"]`; an enabled project needs at least one.
-3. `on_event.paths`: globs matched by `is_modified.lua` against the changed files. Empty means every push triggers.
-4. `rollout`: adds WorkflowTemplate `build-deploy-<key>` (build, then `kubectl set image` to `<registry>/<image_repo>:<sha>` through `../wf_kubectl_rollout`) and makes the Sensor submit it. A mutex per project applies rollouts in push order. Without `rollout` the Sensor submits `build-<key>`.
+1. `on_event.enabled`: creates Sensor `push-<key>`, which submits the build for `body.after` (the pushed SHA, never the branch) on pushes to `main` only. The default `false` means manual builds only.
+2. `on_event.paths`: globs matched by `is_modified.lua` against the changed files. Empty means every push triggers.
+3. `rollout`: adds WorkflowTemplate `build-deploy-<key>` (build, then `kubectl set image` to `<registry>/<image_repo>:<sha>` through `../wf_kubectl_rollout`) and makes the Sensor submit it. A mutex per project applies rollouts in push order. Without `rollout` the Sensor submits `build-<key>`.
 
 `code_repo` sets the repository every project builds, as `github.com/<owner>/<name>`. A project that builds a different repository sets `code_repo_override` instead. Each project must resolve to a repository, and every repository is added to the EventSource repositories. An override repository must be in the same GitHub App installation and send `push` events; the App webhook covers installed repositories.
 
@@ -51,6 +50,14 @@ Builds still need `kube_buildkit`; submit them manually:
 ```sh
 argo submit -n cicd --from workflowtemplate/build-<key> -p git_ref=<sha>
 ```
+
+## Deploys run only from main
+
+Every deploy checks that its commit is on `main` before it uses any deploy credential. `scripts/on-main.sh` fetches the commit graph of `main` (`--filter=tree:0`) and runs `git merge-base --is-ancestor <sha> FETCH_HEAD`; otherwise it fails with `Deploys run only from main: ...`. It runs in the `tf-apply-<key>` clone step before Vault, AWS, Terraform, Slack or approval, in the trusted publisher before any build pod, in `build-<key>` setup before the build, and in `rollout-<key>` before the first rollout container, so a manual `argo submit` with another SHA fails too.
+
+In `.argo/workflows`, a `build` job publishes only on a push to `main` of a `trusted_build.trusted_repositories` repository. Pull requests and pushes to other branches run the other jobs and report the `build` job as `skipped` with "Deploys run only from main.". A workflow with a `build` job needs an `on.push` trigger and may also list `pull_request`.
+
+Breaking changes (2026-12-14): `projects[*].on_event.branches`, `projects[*].build.git_ref` and `trusted_build.trusted_refs` were removed. OpenTofu drops unknown object attributes, so a caller that still sets them deploys only from `main`. Replace `trusted_refs = { "<owner>/<name>" = [...] }` with `trusted_repositories = ["<owner>/<name>"]`.
 
 ## GitHub check retries
 

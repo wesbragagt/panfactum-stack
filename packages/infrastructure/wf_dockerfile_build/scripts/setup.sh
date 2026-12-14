@@ -20,6 +20,9 @@ else
 fi
 
 COMMIT_HASH=$(pf util get-commit-hash --repo "$REPO" --ref "$GIT_REF" --no-verify)
+if [[ -f /scripts/main-guard.sh ]]; then
+  GIT_USERNAME="$GIT_USERNAME" GIT_PASSWORD="$GIT_PASSWORD" sh /scripts/main-guard.sh "https://$CODE_REPO" "$COMMIT_HASH"
+fi
 echo "$COMMIT_HASH" >/tmp/commit-hash
 
 TAG="${IMAGE_TAG_PREFIX:+$IMAGE_TAG_PREFIX-}$COMMIT_HASH"

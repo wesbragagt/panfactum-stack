@@ -12,16 +12,16 @@ const build = {
 };
 const workflow = {
   name: "go-crud-image",
-  on: { push: { branches: ["demo/*"], paths: ["apps/go-crud/**"] } },
+  on: { push: { branches: ["main"], paths: ["apps/go-crud/**"] } },
   jobs: { publish: { build } },
 };
 const sha = "a".repeat(40);
-const event = { name: "push", ref: "refs/heads/demo/go-crud-ci", sha };
+const event = { name: "push", ref: "refs/heads/main", sha };
 const repo = "wesbragagt/homelab";
 const accountId = "123456789012";
 const repository = accountId + ".dkr.ecr.us-east-2.amazonaws.com/team/go-crud";
 const file = ".argo/workflows/go-crud-image.yaml";
-const project = { refs: [event.ref], repository_url: repository };
+const project = { repository_url: repository };
 const request = (overrides = {}) => createBuildRequest({
   repo, event, file, job: "publish", build, projects: { [repo]: project }, accountId, ...overrides,
 });
@@ -33,12 +33,13 @@ test("accepts a push build and its existing branch and path filters", async () =
   assert.ok(await matchesWorkflow(workflow, event, async () => ["apps/go-crud/Dockerfile"]));
   assert.ok(await matchesWorkflow(workflow, event, async () => null));
   assert.equal(await matchesWorkflow(workflow, event, async () => ["apps/other/file.go"]), false);
-  assert.equal(await matchesWorkflow(workflow, { ...event, ref: "refs/heads/main" }, async () => assert.fail()), false);
+  assert.equal(await matchesWorkflow(workflow, { ...event, ref: "refs/heads/demo" }, async () => assert.fail()), false);
   assert.equal(await matchesWorkflow(workflow, { name: "pull_request" }, async () => assert.fail()), false);
 });
 
-test("rejects mixed triggers, multiple build jobs, and ordinary runner overrides", () => {
-  assert.match(validateWorkflow({ ...workflow, on: { ...workflow.on, pull_request: null } }).join("\n"), /push-only/);
+test("accepts build jobs in PR workflows that also push, and rejects multiple build jobs and runner overrides", () => {
+  assert.deepEqual(validateWorkflow({ ...workflow, on: { ...workflow.on, pull_request: null } }), []);
+  assert.match(validateWorkflow({ ...workflow, on: { pull_request: null } }).join("\n"), /push trigger/);
   assert.match(validateWorkflow({ ...workflow, jobs: { ...workflow.jobs, another: { build } } }).join("\n"), /one image/);
   assert.match(validateWorkflow({ ...workflow, jobs: { publish: { build, docker: true, steps: [] } } }).join("\n"), /unknown key "docker"/);
   assert.match(validateWorkflow({ ...workflow, jobs: { publish: { build, needs: {} } } }).join("\n"), /list of job names/);
@@ -54,7 +55,7 @@ test("rejects invalid build paths, target platforms and output fields", () => {
   assert.match(validateWorkflow({ ...workflow, jobs: { publish: { build: { ...build, tag: "latest" } } } }).join("\n"), /unknown key "tag"/);
 });
 
-test("only configured pushes resolve to a private same-account ECR SHA tag", () => {
+test("only pushes to main of a trusted repository resolve to a private same-account ECR SHA tag", () => {
   const selected = request();
   assert.equal(selected.sha, sha);
   assert.equal(selected.tag, sha);
@@ -63,6 +64,7 @@ test("only configured pushes resolve to a private same-account ECR SHA tag", () 
   assert.equal(request({ repo: "someone/homelab" }), null);
   assert.equal(request({ event: { ...event, name: "pull_request" } }), null);
   assert.equal(request({ event: { ...event, ref: "refs/heads/demo/another" } }), null);
+  assert.equal(request({ event: { ...event, ref: "refs/heads/main/x" } }), null);
   assert.equal(request({ event: { ...event, ref: "refs/tags/release" } }), null);
   for (const invalidSha of [0, "", "0".repeat(40), "a".repeat(7), "g".repeat(40), "main", sha + "?ref=main"]) {
     assert.throws(() => request({ event: { ...event, sha: invalidSha } }), /full push SHA/);

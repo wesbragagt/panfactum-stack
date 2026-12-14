@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 const sha = "a".repeat(40);
-const ref = "refs/heads/demo/go-crud-ci";
+const ref = "refs/heads/main";
 const source = {
   name: "image",
-  on: { push: { branches: ["demo/go-crud-ci"], paths: ["apps/**"] } },
+  on: { pull_request: {}, push: { paths: ["apps/**"] } },
   jobs: {
     test: { image: "alpine", steps: [{ run: "true" }] },
     publish: { needs: ["test"], build: { context: "apps", dockerfile: "apps/Dockerfile", platforms: ["linux/arm64"] } },
@@ -18,7 +18,7 @@ const source = {
 const pinned = (name) => `registry.example/${name}@sha256:${"c".repeat(64)}`;
 const publication = await import("../scripts/workflow-contract.mjs").then(({ createBuildRequest }) =>
   createBuildRequest({ repo: "owner/repo", event: { name: "push", ref, sha }, build: source.jobs.publish.build,
-    projects: { "owner/repo": { refs: [ref], repository_url: "123456789012.dkr.ecr.us-east-2.amazonaws.com/test" } },
+    projects: { "owner/repo": { repository_url: "123456789012.dkr.ecr.us-east-2.amazonaws.com/test" } },
     accountId: "123456789012" }));
 
 async function mock() {
@@ -37,7 +37,7 @@ async function mock() {
     if (path.endsWith("/access_tokens")) return Response.json({ token: "fake-installation-token" });
     if (path.endsWith("/check-runs/123")) return Response.json({
       id: 123, app: { id: 1 }, status: "completed", conclusion: "failure", head_sha: sha,
-      external_id: JSON.stringify({ file, publication, event: { name: "push", ref: "refs/heads/demo/go-crud-ci" } }),
+      external_id: JSON.stringify({ file, publication, event: { name: "push", ref: "refs/heads/main" } }),
     });
     if (path.endsWith("/check-suites/321")) return Response.json({
       id: 321, head_sha: sha, app: { id: 1 }, repository: { full_name: "owner/repo" },
@@ -47,7 +47,7 @@ async function mock() {
       const run = { app: { id: 1 }, check_suite: { id: 321 }, head_sha: sha,
         status: "completed", conclusion: "success",
         external_id: JSON.stringify(ordinary ? { file, event: { name: "pull_request", pr: "7" } } :
-          { file, publication, event: { name: "push", ref: "refs/heads/demo/go-crud-ci" } }),
+          { file, publication, event: { name: "push", ref: "refs/heads/main" } }),
       };
       const query = new URL(url).searchParams;
       if (query.get("filter") !== "all") throw new Error("historical check runs were excluded");
@@ -90,11 +90,11 @@ function dispatch(scenario) {
       ...process.env,
       SCENARIO: scenario, SOURCE: JSON.stringify(scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: { image: "docker:28-cli", docker: true, steps: [{ run: "true" }] } },
-      } : ["pr", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
+      } : scenario === "untrusted-repo" ? { ...source, on: { push: {} } } : ["pr", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: source.jobs.test },
       } : source), PUBLICATION: publication.id, HEAD_SHA: sha,
       DISPATCH_URL: new URL("../scripts/dispatch.mjs", import.meta.url).href,
-      REPO: "owner/repo", REF: scenario === "wrong-ref" ? "refs/heads/untrusted" : ref,
+      REPO: scenario === "untrusted-repo" ? "owner/other" : "owner/repo", REF: scenario === "wrong-ref" ? "refs/heads/untrusted" : ref,
       EVENT: scenario.startsWith("suite") ? "check_suite" : scenario.startsWith("pr") ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
       PR_NUMBER: "7", ACTION: "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
       DELIVERY: scenario === "suite-second" ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
@@ -105,7 +105,7 @@ function dispatch(scenario) {
       NODE_IMAGE: pinned("node"), DOCKER_CLI_IMAGE: pinned("docker-cli"), DOCKER_DAEMON_IMAGE: pinned("docker-dind"),
       REPORT_SERVICE_ACCOUNT: "report", DOCKER_COORDINATOR_ACCOUNT: "docker-coordinator", DOCKER_NAMESPACE: "docker",
       BUILD_CONFIG: JSON.stringify({ image: pinned("dev-shell"), path: "/tools/bin:/bin", account: "123456789012", projects: {
-        "owner/repo": { refs: [ref], repository_url: publication.repository },
+        "owner/repo": { repository_url: publication.repository },
       } }),
     },
   });
@@ -134,8 +134,8 @@ test("push registers checks once inside the workflow and preserves its dependenc
   assert.equal(registration.find(({ name }) => name === "GITHUB_SHA").value, sha);
 });
 
-test("rejects nonmatching paths, untrusted refs, overrides and unauthorized reruns", () => {
-  for (const scenario of ["path", "wrong-ref", "override", "untrusted-rerun"]) {
+test("rejects nonmatching paths, untrusted repositories, overrides and unauthorized reruns", () => {
+  for (const scenario of ["path", "untrusted-repo", "override", "untrusted-rerun"]) {
     assert.doesNotMatch(dispatch(scenario), /^WORKFLOW /m);
   }
 });
@@ -150,6 +150,25 @@ test("authorized rerun uses the original SHA with an attempt-specific workflow",
   const workflow = JSON.parse(output.split("\n").find((line) => line.startsWith("WORKFLOW ")).slice(9));
   assert.match(workflow.metadata.name, new RegExp(`^${publication.id}-[a-f0-9]{12}$`));
   assert.equal(workflow.metadata.labels["cicd.homelab/sha"], sha);
+});
+
+test("PRs and other branches run test jobs and skip the deploy job with its reason", () => {
+  for (const scenario of ["pr-deploy", "wrong-ref"]) {
+    const lines = dispatch(scenario).split("\n");
+    const workflow = JSON.parse(lines.find((line) => line.startsWith("WORKFLOW ")).slice(9));
+    const tasks = Object.fromEntries(workflow.spec.templates[0].dag.tasks.map((task) => [task.name, task]));
+    assert.equal(tasks.publish.when, "false", scenario);
+    assert.equal(tasks.test.when, undefined, scenario);
+    const templates = Object.fromEntries(workflow.spec.templates.map((template) => [template.name, template]));
+    assert.doesNotMatch(JSON.stringify(templates["job-publish"]), /build-job|BUILD_CONFIG|trusted-coordinator/, scenario);
+    assert.equal(JSON.parse(templates.finish.container.env.find(({ name }) => name === "SKIPPED_JOBS").value).publish,
+      "Deploys run only from main.", scenario);
+    assert.doesNotMatch(workflow.metadata.name, /^image-[0-9a-f]{40}/, scenario);
+    if (scenario === "pr-deploy") {
+      assert.deepEqual(lines.filter((line) => line.startsWith("CHECK ")).map((line) => JSON.parse(line.slice(6)).name),
+        ["image / test", "image / publish"]);
+    }
+  }
 });
 
 test("ordinary PR jobs retain their checkout and Kata runner without publication", () => {

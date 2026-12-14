@@ -111,7 +111,9 @@ for (const [job, id] of jobs) {
   const title = `${job} ${result}`;
   const lines = [`Commit \`${process.env.GITHUB_SHA.slice(0, 7)}\`.`];
   const exitCode = node?.message?.match(/^main: Error \(exit code (\d+)\)$/);
-  if (exitCode) lines.push(`Job container exited with code \`${exitCode[1]}\`.`);
+  const skippedReason = JSON.parse(process.env.SKIPPED_JOBS || "{}")[job];
+  if (conclusion === "skipped" && skippedReason) lines.push(skippedReason);
+  else if (exitCode) lines.push(`Job container exited with code \`${exitCode[1]}\`.`);
   else if (node?.message) lines.push(node.message.slice(0, 3000).split(/\r?\n/).map(line => "    " + line).join("\n"));
   if (conclusion === "success" && job === process.env.IMAGE_RESULT_JOB && process.env.IMAGE_REFERENCE) {
     lines.push(`Published \`${process.env.IMAGE_REFERENCE}\`.`);

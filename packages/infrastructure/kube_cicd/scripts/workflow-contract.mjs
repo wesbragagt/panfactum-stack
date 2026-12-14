@@ -32,14 +32,17 @@ function validateBuild(build, where) {
   return errors;
 }
 
+// NOTE: deploy jobs publish only for pushes to main; every other event runs the test jobs and skips them.
+export const DEPLOY_SKIP_REASON = "Deploys run only from main.";
+export const isDeployEvent = (event) => event?.name === "push" && event.ref === "refs/heads/main";
+
 export function createsImage(doc) {
   return Object.values(doc.jobs).some((job) => Object.hasOwn(job, "build"));
 }
 
 export function createBuildRequest({ repo, event, file, job, build, projects, accountId }) {
   const project = Object.hasOwn(projects ?? {}, repo) ? projects[repo] : null;
-  if (event.name !== "push" || typeof event.ref !== "string" || !/^refs\/heads\/.+$/.test(event.ref) ||
-      !Array.isArray(project?.refs) || !project.refs.includes(event.ref)) return null;
+  if (!isDeployEvent(event) || !project) return null;
   if (!isCommitSha(event.sha)) throw new Error("Image builds require a full push SHA");
   const errors = validateBuild(build, "build");
   if (errors.length) throw new Error(errors.join("\n"));
@@ -168,8 +171,8 @@ export function validateWorkflow(doc) {
     }
   }
   if (builds > 1) errors.push("jobs: a workflow can publish one image");
-  if (builds && (!isMapping(doc.on) || !Object.hasOwn(doc.on, "push") || Object.hasOwn(doc.on, "pull_request"))) {
-    errors.push("on: build jobs require a push-only workflow");
+  if (builds && (!isMapping(doc.on) || !Object.hasOwn(doc.on, "push"))) {
+    errors.push("on: build jobs require a push trigger");
   }
   const state = Object.create(null);
   const visit = (name, path) => {

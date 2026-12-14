@@ -13,6 +13,12 @@ module "rollout" {
   deployments                        = each.value.rollout.deployments
   rollout_timeout_seconds            = each.value.rollout.rollout_timeout_seconds
   init_jobs                          = each.value.rollout.init_jobs
+  main_guard = {
+    script                 = file("${path.module}/scripts/on-main.sh")
+    code_repo              = local.code_repos[each.key]
+    github_app_secret_name = local.github_app_secret_name
+    node_image             = local.node_image
+  }
 }
 
 module "build_deploy" {

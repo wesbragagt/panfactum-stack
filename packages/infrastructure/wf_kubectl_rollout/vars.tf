@@ -82,3 +82,14 @@ variable "oidc_provider" {
   })
   default = null
 }
+
+variable "main_guard" {
+  description = "Stops the workflow before any rollout unless git_sha is on main of code_repo (github.com/<owner>/<name>). Runs script as `sh <script> https://<code_repo> <git_sha>` with a read-only token minted from the GitHub App Secret in node_image. Null runs no check."
+  type = object({
+    script                 = string
+    code_repo              = string
+    github_app_secret_name = string
+    node_image             = string
+  })
+  default = null
+}

@@ -72,7 +72,6 @@ variable "projects" {
     code_repo_override = optional(string) # github.com/<owner>/<name>; builds this repository instead of code_repo
     build = object({
       image_repo         = string # ECR repository name created for this project
-      git_ref            = optional(string, "main")
       dockerfile_path    = optional(string, "./Dockerfile")
       build_context      = optional(string, ".")
       args               = optional(map(string), {})
@@ -93,9 +92,8 @@ variable "projects" {
       additional_pull_account_ids = optional(list(string), [])
     }), {})
     on_event = optional(object({
-      enabled  = optional(bool, false)            # false: manual builds only, no push Sensor
-      branches = optional(list(string), ["main"]) # Pushes to these branches build the pushed SHA
-      paths    = optional(list(string), [])       # Globs matched against changed files; empty means every push triggers
+      enabled = optional(bool, false)      # Pushes to main build the pushed SHA; false means manual builds only, no push Sensor
+      paths   = optional(list(string), []) # Globs matched against changed files; empty means every push triggers
     }), {})
     rollout = optional(object({
       target_namespace = string
@@ -126,26 +124,26 @@ variable "projects" {
     condition     = alltrue([for project in values(var.projects) : project.code_repo_override != null || var.code_repo != null])
     error_message = "Set code_repo, or code_repo_override on every project that lacks it."
   }
-
-  validation {
-    condition     = alltrue([for project in values(var.projects) : !project.on_event.enabled || length(project.on_event.branches) > 0])
-    error_message = "Each project with on_event.enabled must list at least one branch."
-  }
 }
 
 variable "trusted_build" {
-  description = "Cluster OIDC settings and existing ECR destination for operator-controlled builds."
+  description = "Cluster OIDC settings and existing ECR destination for operator-controlled builds. Pushes to main of trusted_repositories (owner/name) publish images."
   type = object({
-    oidc_provider_arn = string
-    oidc_issuer_url   = string
-    repository_url    = string
-    trusted_refs      = optional(map(list(string)), {})
+    oidc_provider_arn    = string
+    oidc_issuer_url      = string
+    repository_url       = string
+    trusted_repositories = optional(list(string), [])
     builder = optional(object({
       namespace   = string
       statefulset = string
     }))
   })
   default = null
+
+  validation {
+    condition     = var.trusted_build == null ? true : alltrue([for repo in var.trusted_build.trusted_repositories : can(regex("^[^/]+/[^/]+$", repo))])
+    error_message = "Each trusted repository must be owner/name; only its main branch publishes."
+  }
 }
 
 variable "repo_url" {

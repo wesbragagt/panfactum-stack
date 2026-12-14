@@ -117,6 +117,12 @@ variable "github_app_secret_name" {
   default     = null
 }
 
+variable "main_guard_script" {
+  description = "Shell script that setup runs as `sh <script> https://<code_repo> <commit sha>` before the build; a non-zero exit stops the workflow before it pushes. Null runs no check."
+  type        = string
+  default     = null
+}
+
 variable "extra_ecr_repo_arns_for_pull_access" {
   description = "ARNs of private ECR repositories from which the Dockerfile pulls base images FROM"
   type        = list(string)

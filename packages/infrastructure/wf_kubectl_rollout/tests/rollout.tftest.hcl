@@ -72,3 +72,34 @@ run "rejects_empty_deployments" {
 
   expect_failures = [var.deployments]
 }
+
+run "main_guard_runs_before_rollout" {
+  command = apply
+
+  variables {
+    main_guard = {
+      script                 = "exit 1"
+      code_repo              = "github.com/owner/app"
+      github_app_secret_name = "github-app"
+      node_image             = "node@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  }
+
+  assert {
+    condition     = one([for c in yamldecode(kubectl_manifest.rollout_workflow_template.yaml_body).spec.templates[0].containerSet.containers : c.dependencies if c.name == "pre-rollout"]) == ["main-guard"]
+    error_message = "The first rollout container must wait for the main guard"
+  }
+
+  assert {
+    condition     = one([for c in yamldecode(kubectl_manifest.rollout_workflow_template.yaml_body).spec.templates[0].containerSet.containers : c.dependencies if c.name == "main-guard"]) == ["github-token"]
+    error_message = "The guard reads the minted token, so it must wait for github-token"
+  }
+
+  assert {
+    condition = toset([
+      for c in yamldecode(kubectl_manifest.rollout_workflow_template.yaml_body).spec.templates[0].containerSet.containers : c.name
+      if anytrue([for e in c.env : e.name == "GITHUB_APP_PRIVATE_KEY"])
+    ]) == toset(["github-token"])
+    error_message = "Only the github-token container may read the GitHub App private key"
+  }
+}

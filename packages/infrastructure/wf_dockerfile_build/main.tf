@@ -162,14 +162,14 @@ resource "kubernetes_config_map" "scripts" {
     labels    = module.image_builder_workflow.labels
     namespace = var.namespace
   }
-  data = {
+  data = merge({
     "build.sh"           = file("${path.module}/scripts/build.sh")
     "clone.sh"           = file("${path.module}/scripts/clone.sh")
     "merge-manifests.sh" = file("${path.module}/scripts/merge-manifests.sh")
     "setup.sh"           = file("${path.module}/scripts/setup.sh")
     "scale-buildkit.sh"  = file("${path.module}/scripts/scale-buildkit.sh")
     "github-token.mjs"   = file("${path.module}/scripts/github-token.mjs")
-  }
+  }, var.main_guard_script == null ? {} : { "main-guard.sh" = var.main_guard_script })
 }
 
 module "image_builder_workflow" {

@@ -7,6 +7,7 @@ if [[ $1 == clone ]]; then
     echo "git_sha must be a full 40-character commit SHA, got '$GIT_SHA'" >&2
     exit 1
   fi
+  GIT_PASSWORD=$(cat /github/token) sh /cicd-scripts/on-main.sh "$REPO_URL" "$GIT_SHA"
   git init -q repo
   cd repo
   git remote add origin "$REPO_URL"

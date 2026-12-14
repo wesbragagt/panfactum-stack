@@ -75,3 +75,16 @@ run "port_forward_only_to_enabled_builders" {
     error_message = "The build may port-forward only to the BuildKit pods of enabled architectures"
   }
 }
+
+run "main_guard_runs_only_when_set" {
+  command = apply
+
+  variables {
+    main_guard_script = "exit 1"
+  }
+
+  assert {
+    condition     = kubernetes_config_map.scripts.data["main-guard.sh"] == var.main_guard_script
+    error_message = "setup runs /scripts/main-guard.sh, so the ConfigMap must carry main_guard_script"
+  }
+}

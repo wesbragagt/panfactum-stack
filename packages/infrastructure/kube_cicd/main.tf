@@ -90,8 +90,8 @@ module "build" {
   pull_through_cache_enabled = var.pull_through_cache_enabled
 
   code_repo              = local.code_repos[each.key]
-  git_ref                = each.value.build.git_ref
   github_app_secret_name = local.github_app_secret_name
+  main_guard_script      = file("${path.module}/scripts/on-main.sh")
   oidc_provider          = var.oidc_provider
   dockerfile_path        = each.value.build.dockerfile_path
   build_context          = each.value.build.build_context

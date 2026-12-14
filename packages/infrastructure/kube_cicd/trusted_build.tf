@@ -65,7 +65,7 @@ module "ecr_publisher_identity" {
 }
 
 locals {
-  build_dispatch = local.builder == null || length(try(var.trusted_build.trusted_refs, {})) == 0 ? [] : [{
+  build_dispatch = local.builder == null || length(try(var.trusted_build.trusted_repositories, [])) == 0 ? [] : [{
     account   = data.aws_caller_identity.trusted_build[0].account_id
     namespace = module.trusted_build_namespace[0].namespace
     builder   = local.builder
@@ -77,10 +77,7 @@ locals {
     path    = "/nix/store/cv3yxgf7zp70wk8d8lg5zi84lg35nyxs-nodejs-22.22.0/bin:/usr/local/bin:/usr/bin:/bin"
     scripts = kubernetes_config_map.build_scripts[0].metadata[0].name
     projects = {
-      for repository, refs in var.trusted_build.trusted_refs : repository => {
-        refs           = refs
-        repository_url = var.trusted_build.repository_url
-      }
+      for repository in var.trusted_build.trusted_repositories : repository => { repository_url = var.trusted_build.repository_url }
     }
   }]
 }

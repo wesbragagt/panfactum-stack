@@ -142,10 +142,13 @@ resource "kubernetes_config_map" "rollout_scripts" {
     namespace = var.namespace
     labels    = module.rollout_workflow.labels
   }
-  data = {
+  data = merge({
     "rollout.sh" = file("${path.module}/scripts/rollout.sh")
     "init.sh"    = file("${path.module}/scripts/init.sh")
-  }
+    }, var.main_guard == null ? {} : {
+    "main-guard.sh"    = var.main_guard.script
+    "github-token.mjs" = file("${path.module}/../wf_dockerfile_build/scripts/github-token.mjs")
+  })
 }
 
 module "rollout_workflow" {
@@ -170,7 +173,10 @@ module "rollout_workflow" {
     },
     local.has_init ? {
       INIT_JOBS = local.init_jobs_json
-    } : {}
+    } : {},
+    var.main_guard == null ? {} : {
+      CODE_REPO = var.main_guard.code_repo
+    }
   )
 
   default_resources = {
@@ -197,20 +203,44 @@ module "rollout_workflow" {
       name    = local.entrypoint
       volumes = module.rollout_workflow.volumes
       containerSet = {
-        containers = [
+        containers = concat(flatten([for guard in [var.main_guard] : [
           {
+            name    = "github-token"
+            image   = guard.node_image
+            command = ["node", "/scripts/github-token.mjs"]
+            env = concat(module.rollout_workflow.env, [
+              for env, key in { GITHUB_APP_ID = "app_id", GITHUB_INSTALLATION_ID = "installation_id", GITHUB_APP_PRIVATE_KEY = "private_key" } : {
+                name                          = env
+                valueFrom                     = { secretKeyRef = { name = guard.github_app_secret_name, key = key } }
+            }])
+          },
+          {
+            name         = "main-guard"
+            command      = ["bash", "-c", "GIT_PASSWORD=$(cat /tmp/github_token) exec sh /scripts/main-guard.sh \"https://$CODE_REPO\" \"$GIT_SHA\""]
+            dependencies = ["github-token"]
+          },
+          ] if guard != null]), [
+          merge({
             name    = "pre-rollout"
             command = ["/scripts/init.sh"]
-          },
+          }, var.main_guard == null ? {} : { dependencies = ["main-guard"] }),
           {
             name         = "rollout"
             command      = ["/scripts/rollout.sh"]
             dependencies = ["pre-rollout"]
           },
-        ]
+        ])
       }
     },
   ]
+
+  tmp_directories = var.main_guard == null ? {} : {
+    tmp = {
+      mount_path = "/tmp"
+      size_mb    = 1
+      node_local = true
+    }
+  }
 
   config_map_mounts = {
     "${kubernetes_config_map.rollout_scripts.metadata[0].name}" = {

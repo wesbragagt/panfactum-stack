@@ -45,7 +45,7 @@ async function mock() {
   await import(process.env.REPORT_URL);
 }
 
-function report(args) {
+function report(args, extraEnv = {}) {
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", `await (${mock.toString()})();`], {
     encoding: "utf8",
     env: {
@@ -53,6 +53,7 @@ function report(args) {
       REPORT_ARGS: JSON.stringify(args), IMAGE_JOB: "failed", WORKFLOW_NAME: "wf", NAMESPACE: "cicd",
       DETAILS_URL: "https://argo.example/workflows/cicd/wf", GITHUB_REPOSITORY: "owner/repo", GITHUB_SHA: "a".repeat(40),
       CHECK_RUNS: JSON.stringify({ ok: 1, failed: 2, error: 3, cancelled: 4, omitted: 5, skipped: 6, absent: 7, complete: 8, running: 9 }),
+      ...extraEnv,
     },
   });
   assert.equal(result.status, 0, result.stderr);
@@ -90,4 +91,11 @@ test("running hook updates the same check before completing it", () => {
 test("a late running hook skips the running update for a finished job", () => {
   assert.deepEqual(report(["running", "ok"]).map(([, body]) => body.status), ["completed"]);
   assert.deepEqual(report(["running", "complete"]), []);
+});
+
+test("a skipped deploy job reports why it was skipped", () => {
+  const results = Object.fromEntries(report(["finish", "Succeeded"], { SKIPPED_JOBS: JSON.stringify({ skipped: "Deploys run only from main." }) }));
+  assert.equal(results[6].conclusion, "skipped");
+  assert.match(results[6].output.summary, /Deploys run only from main\./);
+  assert.doesNotMatch(results[5].output.summary, /Deploys run only from main/);
 });

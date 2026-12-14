@@ -19,7 +19,7 @@ resource "kubernetes_config_map" "scripts" {
     name      = "cicd-scripts"
     namespace = module.namespace.namespace
   }
-  data = { for file in fileset("${path.module}/scripts", "*.mjs") : file => file("${path.module}/scripts/${file}") }
+  data = { for file in concat(tolist(fileset("${path.module}/scripts", "*.mjs")), ["on-main.sh"]) : file => file("${path.module}/scripts/${file}") }
 }
 
 # NOTE: the Argo executor (wait container) records step results; job containers get no token at all.

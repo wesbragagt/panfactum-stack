@@ -57,7 +57,7 @@ variables {
     build-only = {
       code_repo_override = "github.com/owner/build-only"
       build              = { image_repo = "build-only" }
-      on_event           = { enabled = true, branches = ["main", "release"], paths = ["src/**"] }
+      on_event           = { enabled = true, paths = ["src/**"] }
     }
     deployed = {
       code_repo_override = "github.com/owner/deployed"
@@ -77,7 +77,7 @@ run "push_sensor_only_with_on_event_enabled" {
   variables {
     projects = {
       manual   = { build = { image_repo = "manual" } }
-      disabled = { build = { image_repo = "disabled" }, on_event = { enabled = false, branches = ["main"] } }
+      disabled = { build = { image_repo = "disabled" }, on_event = { enabled = false } }
       enabled  = { build = { image_repo = "enabled" }, on_event = { enabled = true } }
     }
   }
@@ -92,8 +92,8 @@ run "push_sensor_filters_use_on_event" {
   command = plan
 
   assert {
-    condition     = one([for filter in output.push_sensor_dependencies["build-only"].filters.data : filter.value if filter.path == "body.ref"]) == ["^refs/heads/main$", "^refs/heads/release$"]
-    error_message = "The Sensor must accept pushes to exactly on_event.branches"
+    condition     = alltrue([for dependency in values(output.push_sensor_dependencies) : one([for filter in dependency.filters.data : filter.value if filter.path == "body.ref"]) == ["^refs/heads/main$"]])
+    error_message = "Every push Sensor must accept only pushes to main"
   }
 
   assert {
@@ -123,15 +123,6 @@ run "github_sensor_repository_filter_escaped" {
   }
 }
 
-run "github_sensor_event_filter_anchored" {
-  command = plan
-
-  assert {
-    condition     = one([for filter in one([for dependency in output.github_sensor_dependencies : dependency if dependency.name == "pull_request"]).filters.data : filter.value if filter.path == "headers.X-Github-Event.0"]) == ["^pull_request$"]
-    error_message = "The github Sensor must match the X-Github-Event header exactly so pull_request_review does not match"
-  }
-}
-
 run "terraform_templates_use_digest_pinned_images" {
   command = plan
 
@@ -151,31 +142,19 @@ run "terraform_templates_use_digest_pinned_images" {
   }
 }
 
-run "push_sensor_branch_filter_escaped" {
+run "rejects_trusted_repository_with_ref" {
   command = plan
 
   variables {
-    projects = {
-      dotted = { build = { image_repo = "dotted" }, on_event = { enabled = true, branches = ["release-1.2"] } }
+    trusted_build = {
+      oidc_provider_arn    = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+      oidc_issuer_url      = "https://oidc.example"
+      repository_url       = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      trusted_repositories = ["owner/infra/refs/heads/release"]
     }
   }
 
-  assert {
-    condition     = one([for filter in output.push_sensor_dependencies["dotted"].filters.data : filter.value if filter.path == "body.ref"]) == ["^refs/heads/release-1\\.2$"]
-    error_message = "The push Sensor must accept only the escaped, anchored branch ref"
-  }
-}
-
-run "rejects_enabled_on_event_without_branches" {
-  command = plan
-
-  variables {
-    projects = {
-      bad = { build = { image_repo = "bad" }, on_event = { enabled = true, branches = [] } }
-    }
-  }
-
-  expect_failures = [var.projects]
+  expect_failures = [var.trusted_build]
 }
 
 run "build_deploy_template_only_with_rollout" {

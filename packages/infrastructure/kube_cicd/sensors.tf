@@ -19,8 +19,8 @@ locals {
       data = [for filter in [
         { path = "headers.X-Github-Event.0", type = "string", value = ["push"] },
         { path = "body.repository.full_name", type = "string", value = [trimprefix(local.code_repos[key], "github.com/")] },
-        { path = "body.ref", type = "string", value = [for branch in project.on_event.branches : "refs/heads/${branch}"] },
-      ] : merge(filter, { value = [for v in filter.value : "^${replace(v, local.filter_metachars, "\\$1")}$"] })]
+        { path = "body.ref", type = "string", value = ["refs/heads/main"] },
+      ] : filter.type != "string" ? filter : merge(filter, { value = [for v in filter.value : "^${replace(v, local.filter_metachars, "\\$1")}$"] })]
       # NOTE: Argo Events exposes the webhook payload as event.body; the script filter ANDs with the data filters.
       script = length(project.on_event.paths) > 0 ? join("\n", [
         file("${path.module}/is_modified.lua"),
