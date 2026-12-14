@@ -1,0 +1,163 @@
+import { createHash } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, createReadStream, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { repoToken, request } from "./github.mjs";
+import { resolveBuildPaths } from "./workflow-contract.mjs";
+import { buildKubeconfig } from "./build-kubeconfig.mjs";
+
+const env = process.env;
+const build = JSON.parse(env.BUILD_REQUEST);
+const config = JSON.parse(env.BUILD_CONFIG);
+const scratch = mkdtempSync(join(tmpdir(), "build-"));
+const pods = [];
+let child;
+
+function run(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    child = spawn(command, args, { stdio: "inherit", ...options });
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      child = null;
+      if (code === 0) resolve();
+      else reject(new Error(`${command} failed (${code ?? "signal"})`));
+    });
+  });
+}
+
+const kubeArgs = ["--kubeconfig", buildKubeconfig(scratch), "--namespace", config.namespace];
+const kube = (args, options) => run("kubectl", [...kubeArgs, ...args], {
+  // NOTE: The cluster reset a WebSocket stream mid-upload without a failing kubectl exit status.
+  env: { ...env, KUBECTL_REMOTE_COMMAND_WEBSOCKETS: "false" },
+  ...options,
+});
+const value = (name, value) => ({ name, value });
+const mount = { name: "scripts", mountPath: "/scripts", readOnly: true };
+
+async function start(kind, { account, packages, token }) {
+  const attempt = createHash("sha256").update(env.WORKFLOW_NAME).digest("hex").slice(0, 32);
+  const name = `image-${attempt}-${kind}`;
+  const pod = {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: { name, annotations: { "linkerd.io/inject": "disabled" } },
+    spec: {
+      serviceAccountName: account,
+      automountServiceAccountToken: token,
+      restartPolicy: "Never",
+      activeDeadlineSeconds: 2700,
+      runtimeClassName: "kata",
+      nodeSelector: { "kubernetes.io/arch": "amd64", "karpenter.sh/nodepool": "kata-cicd" },
+      tolerations: [{ key: "workflow", operator: "Equal", value: "true", effect: "NoSchedule" }],
+      securityContext: { seccompProfile: { type: "RuntimeDefault" } },
+      volumes: [{ name: "scripts", configMap: { name: config.scripts } }],
+      containers: [{
+        name: "main",
+        image: "public.ecr.aws/docker/library/node:22-alpine",
+        command: ["sh", "-ec", `apk add --no-cache ${packages}; touch /tmp/ready; exec sleep 2700`],
+        env: [
+          value("AWS_EC2_METADATA_DISABLED", "true"),
+          value("BUILDKIT_NAMESPACE", config.builder.namespace),
+          value("BUILDKIT_STATEFULSET", config.builder.statefulset),
+        ],
+        readinessProbe: { exec: { command: ["test", "-f", "/tmp/ready"] }, periodSeconds: 2 },
+        volumeMounts: [mount],
+        securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
+        resources: { requests: { cpu: "100m", memory: "256Mi" }, limits: { memory: "512Mi" } },
+      }],
+    },
+  };
+  const input = join(scratch, `${kind}.json`);
+  writeFileSync(input, JSON.stringify(pod));
+  await kube(["create", "-f", input]);
+  pods.push(name);
+  try {
+    await kube(["wait", "--for=condition=Ready", `pod/${name}`, "--timeout=300s"]);
+  } catch (error) {
+    await kube(["logs", name, "--tail=40"]).catch(() => {});
+    throw error;
+  }
+  return name;
+}
+
+async function checkout() {
+  const path = join(scratch, "git");
+  const token = await repoToken(build.repo, { contents: "read" });
+  const git = (args, options) => run("git", ["-C", path, ...args], options);
+  mkdirSync(path);
+  try {
+    await git(["init", "--quiet"]);
+    await git(["-c", "credential.helper=", "-c", 'credential.helper=!f() { printf "username=x-access-token\\npassword=%s\\n" "$CHECKOUT_TOKEN"; }; f',
+      "fetch", "--quiet", "--depth=1", "--no-tags", `https://github.com/${build.repo}.git`, build.sha], {
+      env: { PATH: env.PATH, HOME: scratch, GIT_TERMINAL_PROMPT: "0", CHECKOUT_TOKEN: token },
+    });
+  } finally {
+    await request("/installation/token", { method: "DELETE", token }).catch(() => {});
+  }
+  await git(["checkout", "--quiet", "--detach", "FETCH_HEAD"]);
+  const head = spawnSync("git", ["-C", path, "rev-parse", "HEAD"], { encoding: "utf8" });
+  if (head.status || head.stdout.trim() !== build.sha) throw new Error("Checkout HEAD does not match push SHA");
+  resolveBuildPaths(path, build);
+  await git(["archive", "--format=tar", `--output=${join(scratch, "source.tar")}`, build.sha]);
+  console.log(`Verified source ${build.repo}@${build.sha}`);
+}
+
+async function transfer(pod, command, file, direction) {
+  const input = direction === "in";
+  const fd = openSync(file, input ? "r" : "w", 0o600);
+  try {
+    await kube(["exec", ...(input ? ["-i"] : []), pod, "--", ...command], {
+      stdio: input ? [fd, "inherit", "inherit"] : ["ignore", fd, "inherit"],
+    });
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function sha256(file) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function upload(pod, file, path) {
+  const digest = await sha256(file);
+  const receive = 'umask 077; cat > "$1"; printf "%s  %s\\n" "$2" "$1" | sha256sum -c - >&2';
+  await transfer(pod, ["sh", "-ec", receive, "--", path, digest], file, "in");
+  await kube(["exec", pod, "--", "sh", "-ec", 'printf "%s  %s\\n" "$2" "$1" | sha256sum -c -', "--", path, digest]);
+}
+
+function cleanup() {
+  if (pods.length) spawnSync("kubectl", [...kubeArgs, "--request-timeout=10s", "delete", "pods", ...pods, "--wait=false"], { stdio: "inherit" });
+  rmSync(scratch, { recursive: true, force: true });
+}
+
+for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => {
+  child?.kill(signal);
+  cleanup();
+  process.exit(1);
+});
+
+try {
+  await checkout();
+  const builder = await start("builder", { account: config.client, packages: "kubectl buildctl", token: true });
+  await upload(builder, join(scratch, "source.tar"), "/tmp/source.tar");
+  await kube(["exec", builder, "--", "node", "/scripts/build-source.mjs", JSON.stringify(build)]);
+  const archive = join(scratch, "image.oci");
+  const checksum = join(scratch, "image.sha256");
+  await transfer(builder, ["sha256sum", "/tmp/image.oci"], checksum, "out");
+  await transfer(builder, ["cat", "/tmp/image.oci"], archive, "out");
+  if (readFileSync(checksum, "utf8").split(" ")[0] !== await sha256(archive)) {
+    throw new Error("OCI archive changed during transfer");
+  }
+  await kube(["delete", "pod", builder, "--wait=false"]);
+  pods.splice(pods.indexOf(builder), 1);
+  const publisher = await start("publisher", { account: config.publisher, packages: "aws-cli skopeo jq", token: false });
+  await upload(publisher, archive, "/tmp/input.oci");
+  await kube(["exec", publisher, "--", "sh", "-ec",
+    'exec sh /scripts/reconcile-image.sh "$@" < /tmp/input.oci', "--",
+    build.repository, build.tag, build.platforms.join(","), config.role]);
+} finally {
+  cleanup();
+}

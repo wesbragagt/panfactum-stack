@@ -1,0 +1,162 @@
+variable "namespace" {
+  description = "Namespace for the build WorkflowTemplates"
+  type        = string
+  default     = "cicd"
+}
+
+variable "pull_through_cache_enabled" {
+  description = "Whether to use the ECR pull through cache for the build and NATS images"
+  type        = bool
+  default     = false
+}
+
+variable "kube_api_server" {
+  description = "The Kubernetes API server used by the event bus Helm provider"
+  type        = string
+}
+
+variable "kube_config_context" {
+  description = "The kubeconfig context used by the event bus Helm provider"
+  type        = string
+}
+
+# NOTE: the AMD builder is off by default because the cluster nodes are ARM64.
+variable "arm_builder_enabled" {
+  description = "Whether to build ARM64 images"
+  type        = bool
+  default     = true
+}
+
+variable "amd_builder_enabled" {
+  description = "Whether to build AMD64 images"
+  type        = bool
+  default     = false
+}
+
+variable "oidc_provider" {
+  description = "Cluster OIDC provider for the build and rollout workflow IAM roles"
+  type = object({
+    arn        = string
+    issuer_url = string
+  })
+}
+
+variable "checks" {
+  description = "Pull request checks: repositories (owner/name) that may trigger them and the Argo UI URL used for check run links"
+  type = object({
+    repositories = list(string)
+    argo_url     = string
+  })
+
+  validation {
+    condition     = alltrue([for repo in var.checks.repositories : can(regex("^[^/]+/[^/]+$", repo))])
+    error_message = "Each repository must be owner/name."
+  }
+}
+
+variable "projects" {
+  description = "Projects to build. Each project owns its ECR repository and a BuildKit build WorkflowTemplate. trigger_branches adds a push Sensor, and rollout adds a build then kubectl rollout WorkflowTemplate."
+  default     = {}
+  type = map(object({
+    code_repo = string # github.com/<owner>/<name>, no protocol prefix, e.g. github.com/example/hello-world
+    build = object({
+      image_repo         = string # ECR repository name created for this project
+      git_ref            = optional(string, "main")
+      dockerfile_path    = optional(string, "./Dockerfile")
+      build_context      = optional(string, ".")
+      args               = optional(map(string), {})
+      secrets            = optional(map(string), {})
+      push_image_enabled = optional(bool, true)
+      cpu_millicores     = optional(number, 25)
+      memory_mb          = optional(number, 150)
+    })
+    ecr = optional(object({
+      is_immutable = optional(bool, true)
+      # NOTE: ECR cannot keep a minimum image count alongside an age rule, so images expire by last pull;
+      # every pod start on a fresh Spot node pulls the image and keeps it out of archive.
+      pull_based_expiration = optional(object({
+        days_until_archive = optional(number, 90)
+        days_in_archive    = optional(number, 90) # AWS minimum
+      }), {})
+      additional_push_account_ids = optional(list(string), [])
+      additional_pull_account_ids = optional(list(string), [])
+    }), {})
+    trigger_branches = optional(list(string), []) # Pushes to these branches build the pushed SHA; empty means manual builds only
+    trigger_paths    = optional(list(string), []) # Globs matched against changed files; empty means every push triggers
+    rollout = optional(object({
+      target_namespace = string
+      deployments = list(object({
+        name      = string
+        container = string
+      }))
+      rollout_timeout_seconds = optional(number, 600)
+      init_jobs = optional(list(object({
+        name = string
+        inherit_from = object({
+          deployment = string
+          container  = string
+        })
+        command         = list(string)
+        args            = optional(list(string), [])
+        timeout_seconds = optional(number, 600)
+      })), [])
+    }))
+  }))
+
+  validation {
+    condition     = alltrue([for project in values(var.projects) : can(regex("^github\\.com/[^/]+/[^/]+$", project.code_repo))])
+    error_message = "Each code_repo must be github.com/<owner>/<name>."
+  }
+}
+
+variable "trusted_build" {
+  description = "Cluster OIDC settings and existing ECR destination for operator-controlled builds."
+  type = object({
+    oidc_provider_arn = string
+    oidc_issuer_url   = string
+    repository_url    = string
+    trusted_refs      = optional(map(list(string)), {})
+    builder = optional(object({
+      namespace   = string
+      statefulset = string
+    }))
+  })
+  default = null
+}
+
+variable "repo_url" {
+  description = "Panfactum repo_url of the infrastructure repository that deploys clone, git::https://github.com/<owner>/<name>.git"
+  type        = string
+
+  validation {
+    condition     = can(regex("^git::https://github\\.com/[^/]+/[^/]+?(\\.git)?$", var.repo_url))
+    error_message = "repo_url must be git::https://github.com/<owner>/<name>.git."
+  }
+}
+
+variable "deploys" {
+  description = "Terragrunt modules applied through approval workflows. Each key creates WorkflowTemplate tf-apply-<key> that plans tf_apply_dir (relative to the repository root), suspends for approval and applies the saved plan. A non-empty map creates the shared tf-runner identity."
+  default     = {}
+  type = map(object({
+    tf_apply_dir    = string
+    timeout_seconds = optional(number, 86400) # Whole-run limit, including the wait for approval
+    slack = optional(object({                 # Posts the plan with Approve and Reject buttons; only these Slack users can click them
+      channel           = string
+      approver_user_ids = list(string)
+    }))
+  }))
+
+  validation {
+    condition     = alltrue([for key in keys(var.deploys) : can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", key))])
+    error_message = "Each deploys key must be kebab-case."
+  }
+
+  # NOTE: Sensor filters treat values as regular expressions, so IDs are restricted to Slack's ID characters.
+  validation {
+    condition = alltrue(flatten([for deploy in values(var.deploys) : [for slack in [deploy.slack] : [
+      length(slack.approver_user_ids) > 0, length(slack.channel) > 0,
+      [for id in slack.approver_user_ids : can(regex("^[UW][A-Z0-9]+$", id))],
+    ] if slack != null]]))
+    error_message = "slack needs a channel and at least one approver user ID such as U0123ABCD."
+  }
+}

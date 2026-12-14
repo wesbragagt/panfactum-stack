@@ -434,5 +434,11 @@ variable "workflow_nodes_required" {
   default     = false
 }
 
-
-
+variable "oidc_provider" {
+  description = "Self-managed cluster OIDC provider for the workflow's IAM role. Null keeps EKS discovery."
+  type = object({
+    arn        = string
+    issuer_url = string
+  })
+  default = null
+}

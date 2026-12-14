@@ -111,6 +111,12 @@ variable "git_password" {
   sensitive   = true
 }
 
+variable "github_app_secret_name" {
+  description = "A Secret in var.namespace with keys app_id, installation_id and private_key. When set, each run mints a read-only GitHub App installation token for code_repo and uses it instead of git_username and git_password."
+  type        = string
+  default     = null
+}
+
 variable "extra_ecr_repo_arns_for_pull_access" {
   description = "ARNs of private ECR repositories from which the Dockerfile pulls base images FROM"
   type        = list(string)
@@ -135,3 +141,11 @@ variable "retry_max_attempts" {
   default     = 2
 }
 
+variable "oidc_provider" {
+  description = "Self-managed cluster OIDC provider for the workflow's IAM role. Null keeps EKS discovery."
+  type = object({
+    arn        = string
+    issuer_url = string
+  })
+  default = null
+}

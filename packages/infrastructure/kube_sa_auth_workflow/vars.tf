@@ -25,3 +25,12 @@ variable "extra_aws_permissions" {
   type        = string
   default     = "{}"
 }
+
+variable "oidc_provider" {
+  description = "Self-managed cluster OIDC provider for the workflow's IAM role. Null keeps EKS discovery."
+  type = object({
+    arn        = string
+    issuer_url = string
+  })
+  default = null
+}

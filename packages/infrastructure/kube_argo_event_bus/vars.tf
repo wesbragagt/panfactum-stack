@@ -269,6 +269,24 @@ variable "duplicate_window_seconds" {
   default     = 60 * 2
 }
 
+variable "kube_api_server" {
+  description = "The Kubernetes API server URL used by the Helm provider"
+  type        = string
+  default     = null
+}
+
+variable "kube_config_context" {
+  description = "The kubeconfig context used by the Helm provider"
+  type        = string
+  default     = null
+}
+
+variable "kube_config_path" {
+  description = "The kubeconfig file used by the Helm provider"
+  type        = string
+  default     = null
+}
+
 variable "kyverno_cel_policies_enabled" {
   description = "Compatibility input for existing callers. Kyverno policies always use CEL."
   type        = bool

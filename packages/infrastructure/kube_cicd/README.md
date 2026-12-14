@@ -1,0 +1,289 @@
+# kube_cicd
+
+Defines CI/CD projects. For each entry in `projects` it creates:
+
+1. The ECR repository `build.image_repo` (via `../aws_ecr_repos`, with the lifecycle policy rendered here). Images not pulled for 90 days move to archive and are deleted 90 days later; override with `ecr.pull_based_expiration`.
+2. A `build-<key>` WorkflowTemplate from Panfactum `wf_dockerfile_build`, which builds on `kube_buildkit` and pushes `<image_repo>:<git sha>`.
+
+It also runs GitHub pull request checks:
+
+1. Secret `github-app` reconciled from SOPS by the operator.
+2. NATS event bus and a GitHub EventSource on `:12000/github` that verifies the webhook HMAC.
+3. Sensor `github` for trusted `pull_request` authors, `push`, and `rerequested` actions on `check_run` and `check_suite` from `checks.repositories`.
+4. WorkflowTemplate `cicd-dispatch`, which runs `scripts/dispatch.mjs`: it reads `.argo/workflows/*.yaml` at the event SHA, creates one check run per job and submits one Workflow per matching file.
+
+Test the dispatcher without a push by submitting `cicd-dispatch` with `files_override` set to a workflow file's text.
+
+## Push-triggered build and rollout
+
+Each project can add these fields to its `build` and `ecr` settings:
+
+1. `trigger_branches`: a push to one of these branches creates Sensor `push-<key>`, which submits the build for `body.after` (the pushed SHA, never the branch). Empty means manual builds only.
+2. `trigger_paths`: globs matched by `is_modified.lua` against the changed files. Empty means every push triggers.
+3. `rollout`: adds WorkflowTemplate `build-deploy-<key>` (build, then `kubectl set image` to `<registry>/<image_repo>:<sha>` through `../wf_kubectl_rollout`) and makes the Sensor submit it. A mutex per project applies rollouts in push order. Without `rollout` the Sensor submits `build-<key>`.
+
+`code_repo` must be `github.com/<owner>/<name>`. Its repository is added to the EventSource repositories, and the project repository must also send `push` events to the webhook.
+
+```hcl
+projects = {
+  hello-world = {
+    code_repo        = "github.com/example/hello-world"
+    build            = { image_repo = "example/hello-world" }
+    trigger_branches = ["main"]
+    trigger_paths    = ["src/**", "Dockerfile"]
+    rollout = {
+      target_namespace = "hello-world"
+      deployments      = [{ name = "hello-world", container = "app" }]
+    }
+  }
+}
+```
+
+Run the tests from this directory with `tofu init -backend=false && tofu test`. The Lua tests run with `lua is_modified_test.lua` (Lua 5.1, the version Argo Events embeds).
+
+Builds still need `kube_buildkit`; submit them manually:
+
+```sh
+argo submit -n cicd --from workflowtemplate/build-<key> -p git_ref=<sha>
+```
+
+## GitHub check retries
+
+GitHub's Re-run checks action sends a suite retry. The dispatcher reads the suite
+and its check runs through the GitHub App and starts one workflow per original
+file and event at the original commit. A human delivery gets its own workflow
+names. A redelivery reuses those names while the workflows are retained.
+
+Suite retries can rebuild a previously successful image when the requester has
+write or admin permission and the original publication matches the trusted build.
+The publisher verifies the rebuild against the existing immutable SHA tag.
+
+## Trusted image publishing
+
+The optional `trusted_build` input creates a publisher service account in a separate build namespace. Its IRSA role can read and push private ECR images in the local AWS account. GitHub PR checks and Compose jobs use their own service accounts.
+
+To verify the role, an operator can submit a short-lived Kata pod and publish a reviewed multi-platform OCI archive. Run with the caller's directory, the kube context and a unique tag:
+
+```sh
+terragrunt --terragrunt-working-dir <caller dir> output -json trusted_build > /tmp/trusted-build.json
+<module dir>/scripts/publish-trusted-oci.sh <kube context> /tmp/trusted-build.json /path/to/image.oci.tar your-unique-tag
+```
+
+The script prints the assumed role, then checks the remote image index and each Linux platform digest.
+
+## GitHub App credentials
+
+The dispatcher, the EventSource and each `build-<key>` clone reference `github-app` in the CI namespace by name. A build mints a read-only installation token for its code repository at run time, so the App installation must include every project repository.
+On a fresh installation, apply a reviewed namespace-only plan with
+`-target=module.namespace`, sync the Secret, then review and apply the full plan.
+Use the intended Kubernetes context and CI namespace explicitly.
+
+```sh
+<module dir>/scripts/sync-github-app-secret.sh \
+  <kube context> cicd <sops file>/github_app.yaml
+```
+
+For an existing installation, verify that the live Secret matches SOPS before
+applying the transition. Review the plan for `kubernetes_secret.github_app`.
+It must say OpenTofu will forget the resource and keep the live object. Use
+an interactive apply and review its generated plan before approving it.
+Keep this one-time transition plan in memory because its prior state contains the
+old credentials. Verify the Secret UID and contents after the apply. Audit a
+new saved full plan, including its embedded state, and the current backend state.
+
+For a coordinated rotation, update the encrypted SOPS file and rerun the sync
+command. The sync gives the four SOPS credential fields precedence over conflicting
+values owned by the previous manager and patches the Secret in place. Restart the GitHub EventSource
+pods after coordinating the HMAC change with the webhook owner. New dispatcher
+and reporter pods read the current Secret when they start. Keep the prior App key
+valid until in-flight runs have drained and a new run mints an installation token
+with the replacement key.
+
+Existing saved plans and previous backend versions may still contain credential
+values. Keep those artifacts access-restricted and handle retention and credential
+rotation as separate operator decisions.
+
+## Terragrunt apply with approval
+
+Each `deploys` entry creates WorkflowTemplate `tf-apply-<key>`. It runs four steps in one Workflow:
+
+1. `clone`: fetches `repo_url` at `git_sha` with a read-only GitHub App token. The token stays in a memory volume of that pod.
+2. `plan`: runs `terragrunt plan -lock=false -out` in `tf_apply_dir` as the shared `tf-runner` identity, so the plan does not hold the state lock while it waits for approval. Its `summary` output is the `Plan: ...` line or `No changes.`.
+3. `approve`: a `suspend` node. Its `plan_summary` input shows the summary in the Argo UI. A plan with no changes ends here with success and skips the approval and the apply.
+4. `apply`: runs `terragrunt apply` on the saved plan file. It never re-plans, and Terraform refuses the file if the state changed after the plan.
+
+The plan file holds secrets in plaintext, so it lives only on the run's `ebs-standard` volume. Argo deletes that volume when the run ends. A mutex named after `tf_apply_dir` is held for the whole run, including the wait, so a second run for the same module waits. `timeout_seconds` (default 86400) sets `activeDeadlineSeconds`, which counts the wait. An unanswered run fails without applying. A deadline reached during `apply` stops Terraform mid-apply, so keep the timeout well above the expected wait.
+
+```hcl
+repo_url = include.panfactum.locals.repo_url
+deploys = {
+  aws-ecr-repos = { tf_apply_dir = "environments/<env>/<region>/aws_ecr_repos" }
+}
+```
+
+Submit with a full commit SHA. A branch name or an empty value fails the clone step:
+
+```sh
+argo submit -n cicd --from workflowtemplate/tf-apply-<key> -p git_sha=$(git rev-parse origin/main) --watch
+```
+
+Review the `plan` step logs and the `approve` node's `plan_summary`, then approve or reject.
+
+Approve in the Argo UI with Resume. Through the Argo server, Argo 3.5 and later label the Workflow with `workflows.argoproj.io/actor`, `actor-email`, `actor-preferred-username` and `action`. The `argo` CLI without `ARGO_SERVER` talks to Kubernetes directly and adds no actor labels, so record the approver on the node first:
+
+```sh
+argo node set -n cicd <workflow> --node-field-selector displayName=approve --message "approved by <name>"
+argo resume -n cicd <workflow> --node-field-selector displayName=approve
+```
+
+Reject with Stop in the UI, or:
+
+```sh
+argo node set -n cicd <workflow> --node-field-selector displayName=approve --message "rejected by <name>"
+argo stop -n cicd <workflow>
+```
+
+Find the approver with:
+
+```sh
+kubectl -n cicd get wf <workflow> -o json | jq '{labels: .metadata.labels, approve: [.status.nodes[] | select(.displayName == "approve") | .message]}'
+```
+
+## Slack approval
+
+A `deploys` entry can set an optional `slack` object. The run then posts its plan summary to a Slack channel with Approve and Reject buttons. A click from an allowlisted user resumes or stops the run, and the message is rewritten with the outcome. Approval in the Argo UI or CLI keeps working with or without `slack`.
+
+```hcl
+deploys = {
+  aws-ecr-repos = {
+    tf_apply_dir = "environments/<env>/<region>/aws_ecr_repos"
+    slack        = { channel = "C0123ABCD", approver_user_ids = ["U0123ABCD"] }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `channel` | Channel ID, from the channel details in Slack. The bot must be a member. |
+| `approver_user_ids` | Member IDs (`U...` or `W...`) allowed to click. At least one. Slack profile, then Copy member ID. |
+
+The default is `null`. While no deploy sets `slack`, the module creates no Slack resources and renders `tf-apply-<key>` unchanged.
+
+### Flow
+
+```mermaid
+sequenceDiagram
+    participant Op as Operator
+    participant WF as tf-apply-<key>
+    participant S as Slack
+    participant ES as EventSource slack
+    participant SN as Sensor slack
+    participant AP as slack-approver
+    Op->>WF: argo submit -p git_sha=<sha>
+    WF->>WF: clone, plan
+    WF->>S: notify: chat.postMessage (summary, Approve, Reject)
+    WF->>WF: approve (suspended)
+    Op->>S: click Approve or Reject
+    S->>ES: POST /slack (signed)
+    ES-->>S: 401 if the signature or timestamp is invalid
+    ES->>SN: interaction event
+    SN->>SN: drop unless the user, action and workflow name match
+    SN->>AP: submit slack-approver-<key>-xxxxx
+    AP->>WF: argo node set --message, then argo resume or argo stop
+    AP->>S: chat.update with the outcome
+    WF->>WF: apply (after resume only)
+```
+
+### Components
+
+All resources exist only while at least one deploy sets `slack`.
+
+| Resource | Name | Role |
+| --- | --- | --- |
+| Step in `tf-apply-<key>` | `notify` | Runs between `plan` and `approve` when the plan has changes. Posts the message with `chat.postMessage`. Each button's `value` is the workflow name and its `action_id` is `approve` or `reject`. |
+| EventSource and Service | `slack`, `slack-eventsource-svc:12000` | Receives `POST /slack`. Verifies `X-Slack-Signature` and its timestamp with `signing_secret`. |
+| HTTPRoute | `slack-webhook`, owned by the operator | Publishes `/slack` on the public webhook host. Applied by hand. |
+| Sensor | `slack` | One dependency and trigger per Slack deploy. Submits `slack-approver` for accepted clicks. |
+| WorkflowTemplate | `slack-approver` | Runs `scripts/tf-apply-slack.sh decide` for one click. |
+| ServiceAccount, Role, RoleBinding | `slack-approver` | Get, patch and update Workflows, and create and patch WorkflowTaskResults, in this namespace only. |
+| Secret | `slack-app` (keys `bot_token`, `signing_secret`) | Created by `scripts/sync-slack-app-secret.sh`, never by this module. |
+
+Output `slack` shows the EventSource spec, the Sensor filters and the Secret name, or `null` when Slack is off.
+
+The `slack` EventSource is separate from `github` because Argo Events runs one HTTP server per source type per port. It also keeps GitHub webhooks running when the Slack Secret is missing.
+
+### Security
+
+- Argo Events checks the signature only when `signingSecret` is set, so the module always sets it. Unsigned, badly signed or replayed requests get 401 and create no event.
+- Sensor filter values are regular expressions, so every value is anchored. A click passes only when all of these match:
+  - `type` is `block_actions`
+  - `actions.0.action_id` is `approve` or `reject`
+  - `actions.0.value` is `tf-apply-<key>-` plus the five-character generated suffix, so a click for one deploy cannot act on another deploy's workflows
+  - `user.id` is in that deploy's `approver_user_ids`
+- `slack-approver` acts only when the workflow runs WorkflowTemplate `tf-apply-<key>` and its `approve` node is still suspended. A mutex runs one click at a time, so a late Reject cannot stop an apply that was already approved.
+- The bot token reaches `curl` through a file descriptor. It never appears in process arguments, workflow parameters or logs. The `notify` pod mounts no ServiceAccount token.
+- Credentials never enter Terraform state. They live in SOPS and reach the cluster through the sync script, like the GitHub App credentials.
+
+### Messages
+
+| Situation | Message |
+| --- | --- |
+| Plan has changes | `<workflow> plans <dir>`, the `Plan: ...` line, a link to the Argo plan logs, Approve and Reject buttons |
+| Approve click | `<workflow>: approved by <name> (<user id>, Slack)` |
+| Reject click | `<workflow>: rejected by <name> (<user id>, Slack)` |
+| Click on a finished, deleted or already decided run | `<workflow>: expired, the workflow is <phase> (<earlier outcome>). The <action> click by <name> was ignored.` |
+| Plan has no changes | No message. The run ends without approval. |
+
+The same `approved|rejected by ...` text is set on the `approve` node, so the approver shows in Argo too.
+
+### Setup
+
+1. Create a Slack app at <https://api.slack.com/apps> from scratch. Under OAuth & Permissions, add the bot token scope `chat:write`. Under Interactivity & Shortcuts, turn interactivity on and set the Request URL to `https://<webhook host>/slack`. Install the app to the workspace. Run `/invite @<app name>` in the approval channel.
+2. From the repository root, create the encrypted file with `sops edit <sops dir>/slack_app.yaml`. Enter the Bot User OAuth Token (`xoxb-...`) and the signing secret from Basic Information:
+
+   ```yaml
+   slack_app:
+     bot_token: xoxb-...
+     signing_secret: ...
+   ```
+
+3. Sync the Secret before the apply, because the EventSource pod cannot start without it:
+
+   ```sh
+   <module dir>/scripts/sync-slack-app-secret.sh \
+     <kube context> cicd <sops dir>/slack_app.yaml
+   ```
+
+4. Set `slack` on the deploy in the caller's `terragrunt.hcl`, as in the example above.
+5. Plan and apply the caller. Expect a new EventSource, Sensor, `slack-approver` WorkflowTemplate, ServiceAccount, Role and RoleBinding, and in-place changes to `tf-apply-<key>` and ConfigMap `tf-apply-scripts`. No destroys.
+6. Publish the path by applying the `slack-webhook` HTTPRoute.
+7. Check that unsigned requests fail. This must print `401`:
+
+   ```sh
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<webhook host>/slack
+   ```
+
+8. Submit `tf-apply-<key>` as in "Terragrunt apply with approval" and click Approve or Reject in Slack. Read the outcome on the `approve` node with the `kubectl ... jq` command in that section.
+
+### Operations
+
+- Add or remove approvers: edit `approver_user_ids`, then plan and apply. Only the Sensor changes.
+- Rotate credentials: update the SOPS file, rerun the sync script, then restart the EventSource with `kubectl -n cicd delete pod -l eventsource-name=slack`. New `notify` and `slack-approver` pods read the current Secret.
+- Turn Slack off: remove `slack` from every deploy, plan and apply, then `kubectl -n cicd delete httproute slack-webhook`. The plan destroys only the Slack resources listed above. Delete Secret `slack-app` separately if it is no longer needed.
+
+### Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| No message after the plan | `argo logs -n cicd <workflow> \| grep -A3 notify`. `not_in_channel` means the bot is not in the channel. `invalid_auth` means a wrong bot token. The run still waits for approval in Argo. |
+| Slack shows an error on click | `kubectl -n cicd logs -l eventsource-name=slack`. A signature failure means the signing secret in `slack-app` does not match the app. Rerun the sync, then restart the EventSource pod. |
+| Click does nothing, no `slack-approver-*` workflow | `kubectl -n cicd logs -l sensor-name=slack`. The user is not in `approver_user_ids`, or the button value does not match the deploy. |
+| Slack shows a 404 or timeout | The HTTPRoute is missing: `kubectl -n cicd get httproute slack-webhook`. |
+| `slack-approver-*` failed | `argo logs -n cicd <slack-approver workflow>`. "does not run WorkflowTemplate" means the button value named a workflow from another template. |
+
+### Limits
+
+- Clicks have not run against a live Slack app yet, including whether the `slack-approver` Role grants enough for the `argo` CLI.
+- The outcome message reports the decision, not the apply result. Read the apply result in Argo.
+- Stopping a run in the Argo UI while `notify` runs can mark it Succeeded without an apply ([argo-workflows#11163](https://github.com/argoproj/argo-workflows/issues/11163)).
+- The `slack-approver` mutex does not cover a UI or CLI action that races a Slack click.

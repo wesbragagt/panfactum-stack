@@ -1,0 +1,342 @@
+mock_provider "kubernetes" {
+  mock_data "kubernetes_config_map" {
+    defaults = { data = { s3 = "s3:\n  bucket: bucket\n", bucket = "bucket", region = "us-east-2" } }
+  }
+}
+mock_provider "kubectl" {}
+mock_provider "aws" {
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_resource "aws_iam_policy" {
+    defaults = { arn = "arn:aws:iam::123456789012:policy/test" }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::123456789012:role/test" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "123456789012" }
+  }
+  mock_data "aws_region" {
+    defaults = { name = "us-east-2", region = "us-east-2" }
+  }
+}
+mock_provider "pf" {}
+mock_provider "helm" {}
+mock_provider "random" {
+  mock_resource "random_id" {
+    defaults = { hex = "0123456789abcdef", b64_url = "abcdefghijklmnop" }
+  }
+}
+mock_provider "vault" {}
+
+variables {
+  kube_api_server     = "https://kube.example"
+  kube_config_context = "test"
+  oidc_provider = {
+    arn        = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+    issuer_url = "https://oidc.example"
+  }
+  github_app = {
+    app_id          = "1"
+    installation_id = "2"
+    private_key     = "key"
+    webhook_secret  = "secret"
+  }
+  checks = {
+    repositories = ["owner/infra"]
+    argo_url     = "https://argo.example"
+  }
+  repo_url = "git::https://github.com/owner/infra.git"
+  projects = {
+    manual = {
+      code_repo = "github.com/owner/manual"
+      build     = { image_repo = "manual" }
+    }
+    build-only = {
+      code_repo        = "github.com/owner/build-only"
+      build            = { image_repo = "build-only" }
+      trigger_branches = ["main"]
+      trigger_paths    = ["src/**"]
+    }
+    deployed = {
+      code_repo        = "github.com/owner/deployed"
+      build            = { image_repo = "deployed" }
+      trigger_branches = ["main"]
+      rollout = {
+        target_namespace = "deployed"
+        deployments      = [{ name = "web", container = "web" }]
+      }
+    }
+  }
+}
+
+run "push_sensor_only_with_trigger_branches" {
+  command = plan
+
+  assert {
+    condition     = toset(keys(module.push_sensor)) == toset(["build-only", "deployed"])
+    error_message = "Only projects with trigger_branches get a push Sensor"
+  }
+}
+
+run "build_deploy_template_only_with_rollout" {
+  command = plan
+
+  assert {
+    condition     = toset(keys(kubectl_manifest.build_deploy)) == toset(["deployed"])
+    error_message = "Only projects with rollout get a build-deploy WorkflowTemplate"
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.build_deploy["deployed"].yaml_body).spec.synchronization.mutex.name == "build-deploy-deployed"
+    error_message = "Rollouts of one project must share a mutex"
+  }
+}
+
+run "sensor_targets_build_or_build_deploy" {
+  command = plan
+
+  assert {
+    condition     = output.push_workflow_templates == { build-only = "build-build-only", deployed = "build-deploy-deployed" }
+    error_message = "Build-only projects trigger the build template, rollout projects the build-deploy template"
+  }
+}
+
+run "webhook_repositories_union" {
+  command = plan
+
+  assert {
+    condition     = toset(output.webhook_repositories) == toset(["owner/build-only", "owner/deployed", "owner/infra", "owner/manual"])
+    error_message = "The EventSource must accept the check repositories and every project repository"
+  }
+}
+
+run "webhook_repositories_deduplicated" {
+  command = plan
+
+  variables {
+    checks = {
+      repositories = ["owner/manual"]
+      argo_url     = "https://argo.example"
+    }
+  }
+
+  assert {
+    condition     = length([for repo in output.webhook_repositories : repo if repo == "owner/manual"]) == 1
+    error_message = "A repository that is both checked and built must appear once"
+  }
+}
+
+run "rejects_non_github_code_repo" {
+  command = plan
+
+  variables {
+    projects = {
+      bad = {
+        code_repo = "gitlab.com/owner/bad"
+        build     = { image_repo = "bad" }
+      }
+    }
+  }
+
+  expect_failures = [var.projects]
+}
+
+run "tf_runner_absent_without_deploys" {
+  command = plan
+
+  assert {
+    condition     = length(kubernetes_service_account.tf_runner) + length(kubernetes_cluster_role_binding.tf_runner) + length(vault_kubernetes_auth_backend_role.tf_runner) + length(module.tf_runner_workflow_identity) == 0
+    error_message = "The tf-runner identity must not exist without deploys"
+  }
+}
+
+run "tf_runner_with_deploys" {
+  command = plan
+
+  variables {
+    deploys = { example = { tf_apply_dir = "environments/prod/us-east-2/example" } }
+  }
+
+  assert {
+    condition     = length(kubernetes_service_account.tf_runner) + length(kubernetes_cluster_role_binding.tf_runner) + length(vault_kubernetes_auth_backend_role.tf_runner) + length(module.tf_runner_workflow_identity) == 4
+    error_message = "Deploys must create the tf-runner identity"
+  }
+
+  assert {
+    condition     = vault_kubernetes_auth_backend_role.tf_runner[0].token_policies == toset(["superuser"])
+    error_message = "The runner Vault role must carry only the superuser policy"
+  }
+
+  assert {
+    condition     = kubernetes_cluster_role_binding.tf_runner[0].role_ref[0].name == "cluster-admin"
+    error_message = "The runner must bind cluster-admin"
+  }
+}
+
+run "tf_apply_template_per_deploy" {
+  command = plan
+
+  variables {
+    deploys = {
+      ecr = { tf_apply_dir = "environments/prod/us-east-2/aws_ecr_repos" }
+      vault = {
+        tf_apply_dir    = "environments/prod/us-east-2/Kube_Vault/"
+        timeout_seconds = 600
+      }
+    }
+  }
+
+  assert {
+    condition     = [for key in sort(keys(kubectl_manifest.tf_apply)) : yamldecode(kubectl_manifest.tf_apply[key].yaml_body).metadata.name] == ["tf-apply-ecr", "tf-apply-vault"]
+    error_message = "Each deploy must create one tf-apply-<key> WorkflowTemplate"
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.tf_apply["vault"].yaml_body).spec.synchronization.mutex.name == "tf-apply-environments-prod-us-east-2-kube-vault"
+    error_message = "The mutex name must derive from tf_apply_dir as a lowercase dash-separated name"
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.tf_apply["vault"].yaml_body).spec.activeDeadlineSeconds == 600
+    error_message = "activeDeadlineSeconds must come from timeout_seconds"
+  }
+
+  assert {
+    condition = alltrue([for key in keys(kubectl_manifest.tf_apply) : length([
+      for template in yamldecode(kubectl_manifest.tf_apply[key].yaml_body).spec.templates : template
+      if can(template.suspend) && try(template.suspend.duration, null) == null
+    ]) == 1])
+    error_message = "Each template must suspend exactly once, with no suspend.duration that would auto-approve"
+  }
+
+  assert {
+    condition     = one([for env in one(yamldecode(kubectl_manifest.tf_apply["ecr"].yaml_body).spec.templates[1].initContainers).env : env.value if env.name == "GITHUB_REPOSITORY"]) == "owner/infra"
+    error_message = "The token must be minted for the owner/name parsed from repo_url"
+  }
+}
+
+run "rejects_non_kebab_deploy_key" {
+  command = plan
+
+  variables {
+    deploys = { ecr_repos = { tf_apply_dir = "environments/prod/us-east-2/aws_ecr_repos" } }
+  }
+
+  expect_failures = [var.deploys]
+}
+
+run "slack_absent_without_slack" {
+  command = plan
+
+  variables {
+    deploys = { ecr = { tf_apply_dir = "environments/prod/us-east-2/aws_ecr_repos" } }
+  }
+
+  assert {
+    condition     = length(module.slack_event_source) + length(module.slack_sensor) + length(kubectl_manifest.slack_approver) + length(kubernetes_service_account.slack_approver) + length(kubernetes_role.slack_approver) + length(kubernetes_role_binding.slack_approver) == 0
+    error_message = "No Slack resources may exist when no deploy sets slack"
+  }
+
+  assert {
+    condition     = toset(keys(kubernetes_config_map.tf_apply_scripts[0].data)) == toset(["tf-apply.sh"])
+    error_message = "The Slack script must not be added to the ConfigMap when no deploy sets slack"
+  }
+}
+
+run "slack_notify_only_for_deploys_with_slack" {
+  command = plan
+
+  variables {
+    deploys = {
+      ecr = {
+        tf_apply_dir = "environments/prod/us-east-2/aws_ecr_repos"
+        slack        = { channel = "C0123ABCD", approver_user_ids = ["U0123ABCD"] }
+      }
+      vault = { tf_apply_dir = "environments/prod/us-east-2/kube_vault" }
+    }
+  }
+
+  assert {
+    condition = { for key, manifest in kubectl_manifest.tf_apply : key => [
+      for template in yamldecode(manifest.yaml_body).spec.templates : template.name if template.name == "notify"
+    ] } == { ecr = ["notify"], vault = [] }
+    error_message = "Only deploys with slack get the notify template"
+  }
+
+  assert {
+    condition = { for key, manifest in kubectl_manifest.tf_apply : key => [
+      for step in flatten(yamldecode(manifest.yaml_body).spec.templates[0].steps) : step.name
+    ] } == { ecr = ["clone", "plan", "notify", "approve", "apply"], vault = ["clone", "plan", "approve", "apply"] }
+    error_message = "The notify step must run between plan and approve only for deploys with slack"
+  }
+
+  assert {
+    condition     = length(module.slack_event_source) + length(module.slack_sensor) + length(kubectl_manifest.slack_approver) == 3
+    error_message = "A deploy with slack must create the EventSource, the Sensor and the approver WorkflowTemplate"
+  }
+}
+
+run "slack_sensor_allowlist" {
+  command = plan
+
+  variables {
+    deploys = {
+      ecr = {
+        tf_apply_dir = "environments/prod/us-east-2/aws_ecr_repos"
+        slack        = { channel = "C0123ABCD", approver_user_ids = ["U0123ABCD", "W0456EFGH"] }
+      }
+      vault = { tf_apply_dir = "environments/prod/us-east-2/kube_vault" }
+    }
+  }
+
+  assert {
+    condition     = keys(output.slack.sensor_dependencies) == ["ecr"]
+    error_message = "Only deploys with slack get a Sensor dependency"
+  }
+
+  assert {
+    condition     = one([for filter in output.slack.sensor_dependencies["ecr"].filters.data : filter.value if filter.path == "user.id"]) == ["^U0123ABCD$", "^W0456EFGH$"]
+    error_message = "The Sensor must accept only the deploy's approver user IDs, anchored"
+  }
+
+  assert {
+    condition = alltrue([for value in one([for filter in output.slack.sensor_dependencies["ecr"].filters.data : filter.value if filter.path == "actions.0.value"]) :
+    startswith(value, "^tf-apply-ecr-") && endswith(value, "$")])
+    error_message = "The Sensor must accept only anchored ^tf-apply-<key>- workflow names"
+  }
+}
+
+run "slack_event_source_requires_signature" {
+  command = plan
+
+  variables {
+    deploys = {
+      ecr = {
+        tf_apply_dir = "environments/prod/us-east-2/aws_ecr_repos"
+        slack        = { channel = "C0123ABCD", approver_user_ids = ["U0123ABCD"] }
+      }
+    }
+  }
+
+  assert {
+    condition     = output.slack.event_source.slack.default.signingSecret.name == output.slack.secret && output.slack.event_source.slack.default.signingSecret.key != ""
+    error_message = "The Slack EventSource must verify request signatures with the signing secret"
+  }
+}
+
+run "rejects_unanchorable_slack_user_id" {
+  command = plan
+
+  variables {
+    deploys = {
+      ecr = {
+        tf_apply_dir = "environments/prod/us-east-2/aws_ecr_repos"
+        slack        = { channel = "C0123ABCD", approver_user_ids = [".*"] }
+      }
+    }
+  }
+
+  expect_failures = [var.deploys]
+}

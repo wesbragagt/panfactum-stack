@@ -1,0 +1,291 @@
+locals {
+  node_image        = "node:22-alpine"
+  event_source_name = "github"
+
+  # NOTE: the cluster default 100Mi limit OOM-kills Argo's init container.
+  executor_pod_spec_patch = jsonencode({
+    initContainers = [{ name = "init", resources = { requests = { memory = "128Mi" }, limits = { memory = "256Mi" } } }]
+    containers     = [{ name = "wait", resources = { requests = { memory = "128Mi" }, limits = { memory = "256Mi" } } }]
+  })
+
+  # NOTE: the Sensor passes only these event fields; the dispatcher reads everything else from GitHub.
+  dispatch_parameters = ["repo", "event", "action", "ref", "base_ref", "head_sha", "before_sha", "pr_number", "check_run_id", "check_suite_id", "sender", "sender_type", "delivery"]
+}
+
+resource "kubernetes_config_map" "scripts" {
+  metadata {
+    name      = "cicd-scripts"
+    namespace = module.namespace.namespace
+  }
+  data = { for file in fileset("${path.module}/scripts", "*.mjs") : file => file("${path.module}/scripts/${file}") }
+}
+
+# NOTE: the Argo executor (wait container) records step results; job containers get no token at all.
+resource "kubernetes_service_account" "executor" {
+  metadata {
+    name      = "cicd-executor"
+    namespace = module.namespace.namespace
+  }
+}
+
+# NOTE: Argo mounts this exact Secret name for the executor when a workflow disables token automount.
+resource "kubernetes_secret" "executor_token" {
+  metadata {
+    name        = "${kubernetes_service_account.executor.metadata[0].name}.service-account-token"
+    namespace   = module.namespace.namespace
+    annotations = { "kubernetes.io/service-account.name" = kubernetes_service_account.executor.metadata[0].name }
+  }
+  type                           = "kubernetes.io/service-account-token"
+  wait_for_service_account_token = true
+}
+
+resource "kubernetes_service_account" "job" {
+  metadata {
+    name      = "cicd-job"
+    namespace = module.namespace.namespace
+  }
+  automount_service_account_token = false
+}
+
+resource "kubernetes_service_account" "report" {
+  metadata {
+    name      = "cicd-report"
+    namespace = module.namespace.namespace
+  }
+}
+
+resource "kubernetes_service_account" "dispatch" {
+  metadata {
+    name      = "cicd-dispatch"
+    namespace = module.namespace.namespace
+  }
+}
+
+resource "kubernetes_role" "executor" {
+  metadata {
+    name      = "cicd-executor"
+    namespace = module.namespace.namespace
+  }
+  rule {
+    api_groups = ["argoproj.io"]
+    resources  = ["workflowtaskresults"]
+    verbs      = ["create", "patch"]
+  }
+}
+
+resource "kubernetes_role" "report" {
+  metadata {
+    name      = "cicd-report"
+    namespace = module.namespace.namespace
+  }
+  rule {
+    api_groups = [""]
+    resources  = ["pods"]
+    verbs      = ["list"]
+  }
+  rule {
+    api_groups = [""]
+    resources  = ["pods/log"]
+    verbs      = ["get"]
+  }
+  rule {
+    api_groups = ["argoproj.io"]
+    resources  = ["workflows"]
+    verbs      = ["get"]
+  }
+}
+
+resource "kubernetes_role" "dispatch" {
+  metadata {
+    name      = "cicd-dispatch"
+    namespace = module.namespace.namespace
+  }
+  rule {
+    api_groups = ["argoproj.io"]
+    resources  = ["workflows"]
+    verbs      = ["create", "get"]
+  }
+  rule {
+    api_groups = ["argoproj.io"]
+    resources  = ["workflowtaskresults"]
+    verbs      = ["create", "patch"]
+  }
+}
+
+resource "kubernetes_role_binding" "checks" {
+  for_each = {
+    executor = kubernetes_service_account.executor.metadata[0].name
+    dispatch = kubernetes_service_account.dispatch.metadata[0].name
+    report   = kubernetes_service_account.report.metadata[0].name
+  }
+  metadata {
+    name      = "cicd-${each.key}"
+    namespace = module.namespace.namespace
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = "cicd-${each.key}"
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = each.value
+    namespace = module.namespace.namespace
+  }
+  depends_on = [kubernetes_role.executor, kubernetes_role.dispatch, kubernetes_role.report]
+}
+
+resource "kubectl_manifest" "dispatch_template" {
+  yaml_body = yamlencode({
+    apiVersion = "argoproj.io/v1alpha1"
+    kind       = "WorkflowTemplate"
+    metadata = {
+      name      = "cicd-dispatch"
+      namespace = module.namespace.namespace
+    }
+    spec = {
+      entrypoint            = "dispatch"
+      serviceAccountName    = kubernetes_service_account.dispatch.metadata[0].name
+      activeDeadlineSeconds = 600
+      ttlStrategy           = { secondsAfterCompletion = 7 * 24 * 3600 }
+      podMetadata           = { annotations = { "linkerd.io/inject" = "disabled" } }
+      podSpecPatch          = local.executor_pod_spec_patch
+      nodeSelector          = { "kubernetes.io/arch" = "arm64" }
+      tolerations           = [for key in ["spot", "arm64", "burstable"] : { key = key, operator = "Exists", effect = "NoSchedule" }]
+      arguments = {
+        parameters = concat(
+          [for name in local.dispatch_parameters : { name = name, value = "" }],
+          [{ name = "files_override", value = "" }],
+        )
+      }
+      templates = [{
+        name = "dispatch"
+        inputs = {
+          parameters = [for name in concat(local.dispatch_parameters, ["files_override"]) : { name = name }]
+        }
+        container = {
+          image   = local.node_image
+          command = ["sh", "-ec", "npm install --silent --no-save --ignore-scripts --prefix /tmp/deps yaml@2.6.1 && node /scripts/dispatch.mjs"]
+          env = concat(
+            [for name in concat(local.dispatch_parameters, ["files_override"]) : {
+              name  = upper(name)
+              value = "{{inputs.parameters.${name}}}"
+            }],
+            [for env, key in { GITHUB_APP_ID = "app_id", GITHUB_INSTALLATION_ID = "installation_id", GITHUB_APP_PRIVATE_KEY = "private_key" } : {
+              name                           = env
+              valueFrom                      = { secretKeyRef = { name = local.github_app_secret_name, key = key } }
+            }],
+            [for name, value in {
+              NAMESPACE                  = module.namespace.namespace
+              ARGO_URL                   = var.checks.argo_url
+              NODE_IMAGE                 = local.node_image
+              SCRIPTS_CONFIG_MAP         = kubernetes_config_map.scripts.metadata[0].name
+              JOB_SERVICE_ACCOUNT        = kubernetes_service_account.job.metadata[0].name
+              EXECUTOR_SERVICE_ACCOUNT   = kubernetes_service_account.executor.metadata[0].name
+              REPORT_SERVICE_ACCOUNT     = kubernetes_service_account.report.metadata[0].name
+              NODE_EXTRA_CA_CERTS        = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+              HOME                       = "/tmp"
+              EXECUTOR_POD_SPEC_PATCH    = local.executor_pod_spec_patch
+              DOCKER_NAMESPACE           = kubernetes_role_binding.docker_coordinator.metadata[0].namespace
+              DOCKER_COORDINATOR_ACCOUNT = kubernetes_service_account.docker_coordinator.metadata[0].name
+              BUILD_CONFIG               = jsonencode(try(local.build_dispatch[0], null))
+              BUILD_COORDINATOR_ACCOUNT  = try(kubernetes_service_account.build_coordinator[0].metadata[0].name, "")
+              DOCKER_CLI_IMAGE           = local.docker_cli_image
+              DOCKER_DAEMON_IMAGE        = local.docker_daemon_image
+            } : { name = name, value = value }],
+          )
+          volumeMounts = [{ name = "scripts", mountPath = "/scripts" }]
+          resources = {
+            requests = { cpu = "50m", memory = "128Mi" }
+            limits   = { memory = "256Mi" }
+          }
+        }
+      }]
+      volumes = [{ name = "scripts", configMap = { name = kubernetes_config_map.scripts.metadata[0].name } }]
+    }
+  })
+  server_side_apply = true
+  force_conflicts   = true
+}
+
+module "sensor" {
+  source = "../kube_argo_sensor"
+
+  name                     = "github"
+  namespace                = module.namespace.namespace
+  vpa_enabled              = false
+  controller_nodes_enabled = false
+
+  dependencies = [for name, filters in {
+    pull_request = [
+      { path = "body.action", type = "string", value = ["opened", "synchronize", "reopened"] },
+      { path = "body.pull_request.author_association", type = "string", value = ["OWNER", "MEMBER", "COLLABORATOR"] },
+    ]
+    push        = [{ path = "body.deleted", type = "bool", value = ["false"] }]
+    check_run   = [{ path = "body.action", type = "string", value = ["rerequested"] }]
+    check_suite = [{ path = "body.action", type = "string", value = ["rerequested"] }]
+    } : {
+    name            = name
+    eventSourceName = local.event_source_name
+    filters = {
+      data = concat([
+        { path = "headers.X-Github-Event.0", type = "string", value = [name] },
+        { path = "body.repository.full_name", type = "string", value = var.checks.repositories },
+      ], filters)
+    }
+  }]
+
+  triggers = [for name, fields in {
+    pull_request = {
+      ref       = "body.pull_request.head.ref"
+      base_ref  = "body.pull_request.base.ref"
+      head_sha  = "body.pull_request.head.sha"
+      pr_number = "body.pull_request.number"
+    }
+    push = {
+      ref        = "body.ref"
+      head_sha   = "body.after"
+      before_sha = "body.before"
+    }
+    check_run = {
+      head_sha     = "body.check_run.head_sha"
+      check_run_id = "body.check_run.id"
+      sender       = "body.sender.login"
+    }
+    check_suite = {
+      head_sha       = "body.check_suite.head_sha"
+      check_suite_id = "body.check_suite.id"
+      sender         = "body.sender.login"
+      sender_type    = "body.sender.type"
+      delivery       = "headers.X-Github-Delivery.0"
+    }
+    } : {
+    template = {
+      name       = name
+      conditions = name
+      argoWorkflow = {
+        operation = "submit"
+        source = {
+          resource = {
+            apiVersion = "argoproj.io/v1alpha1"
+            kind       = "Workflow"
+            metadata   = { generateName = "cicd-dispatch-", namespace = module.namespace.namespace }
+            spec = {
+              workflowTemplateRef = { name = "cicd-dispatch" }
+              arguments           = { parameters = [for p in local.dispatch_parameters : { name = p, value = "" }] }
+            }
+          }
+        }
+        parameters = [for i, p in local.dispatch_parameters : {
+          dest = "spec.arguments.parameters.${i}.value"
+          src = merge(
+            { dependencyName = name, value = p == "event" ? name : "" },
+            { for k, v in { dataKey = lookup(merge({ repo = "body.repository.full_name", action = "body.action" }, fields), p, "") } : k => v if v != "" },
+          )
+        }]
+      }
+    }
+  }]
+
+  depends_on = [kubectl_manifest.dispatch_template]
+}

@@ -1,0 +1,123 @@
+import { checkOutput, queuedOutput } from "./check-output.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { readFileSync, writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import { repoToken, request } from "./github.mjs";
+
+const repo = process.env.GITHUB_REPOSITORY;
+
+const [mode, ...args] = process.argv.slice(2);
+const token = await repoToken(repo, { checks: "write" });
+// NOTE: the Checks API rejects output.text over 65535 characters.
+const MAX_LOG_CHARS = 60000;
+
+const complete = (id, conclusion, output) =>
+  request(`/repos/${repo}/check-runs/${id}`, {
+    token,
+    method: "PATCH",
+    body: { status: "completed", conclusion, output },
+  });
+
+async function kube(path) {
+  const kubeToken = readFileSync("/var/run/secrets/kubernetes.io/serviceaccount/token", "utf8");
+  const res = await fetch(`https://kubernetes.default.svc${path}`, { headers: { Authorization: `Bearer ${kubeToken}` } });
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  return res;
+}
+
+async function jobPod(job) {
+  const { WORKFLOW_NAME: workflow, NAMESPACE: namespace } = process.env;
+  const pods = await (await kube(`/api/v1/namespaces/${namespace}/pods?labelSelector=workflows.argoproj.io/workflow%3D${workflow}`)).json();
+  return pods.items.find((p) => p.metadata.annotations?.["workflows.argoproj.io/node-name"] === `${workflow}.${job}`);
+}
+
+async function jobLog(job) {
+  const namespace = process.env.NAMESPACE;
+  const pod = await jobPod(job);
+  if (!pod) return "No pod found for this job.";
+  const raw = await (await kube(`/api/v1/namespaces/${namespace}/pods/${pod.metadata.name}/log?container=main`)).text();
+  // NOTE: Argo's emissary appends its own JSON status lines to the main container log.
+  const log = raw.split("\n").filter((line) => !line.startsWith('{"argo":true')).join("\n").trim();
+  const tail = log.length > MAX_LOG_CHARS ? `[first ${log.length - MAX_LOG_CHARS} characters cut]\n${log.slice(-MAX_LOG_CHARS)}` : log;
+  return `\`\`\`\n${tail.replaceAll("```", "'''")}\n\`\`\``;
+}
+
+if (mode === "register") {
+  const { jobs, title, origin, details_url } = JSON.parse(process.env.CHECK_REGISTRATION);
+  const checks = {};
+  try {
+    for (const job of jobs) {
+      const run = await request(`/repos/${repo}/check-runs`, {
+        method: "POST",
+        token,
+        body: { name: `${title} / ${job}`, head_sha: process.env.GITHUB_SHA, status: "queued", external_id: origin, details_url, output: queuedOutput(job, details_url) },
+      });
+      checks[job] = run.id;
+    }
+  } catch (error) {
+    await Promise.allSettled(Object.values(checks).map((id) => complete(id, "failure", checkOutput("Registration failed", details_url, "Could not register all workflow checks.", undefined, "failure"))));
+    throw error;
+  }
+  writeFileSync("/tmp/check-runs", JSON.stringify(checks));
+  process.exit(0);
+}
+
+const { WORKFLOW_NAME: workflow, NAMESPACE: namespace } = process.env;
+const workflowStatus = async () =>
+  (await (await kube(`/apis/argoproj.io/v1alpha1/namespaces/${namespace}/workflows/${workflow}`)).json()).status;
+
+function jobNode(status, job) {
+  const nodes = status.nodes ?? (status.compressedNodes
+    ? JSON.parse(gunzipSync(Buffer.from(status.compressedNodes, "base64")))
+    : {});
+  if (status.offloadNodeStatusVersion && !status.nodes && !status.compressedNodes) {
+    throw new Error("Workflow node status is offloaded and unavailable from Kubernetes");
+  }
+  return Object.values(nodes).find(({ name }) => name === `${workflow}.${job}`);
+}
+
+const status = await workflowStatus();
+const output = status.outputs?.parameters?.find(({ name }) => name === "check-runs");
+const checkRuns = JSON.parse((process.env.DEFERRED_CHECKS || process.env.IMAGE_JOB) ? output?.value || "{}" : process.env.CHECK_RUNS || "{}");
+const jobs = mode === "finish" ? Object.entries(checkRuns) : [[args[0], checkRuns[args[0]]]];
+
+for (const [job, id] of jobs) {
+  if (!id) continue;
+  let node = jobNode(status, job);
+  if (mode === "finish" || mode === "running") {
+    const run = await request(`/repos/${repo}/check-runs/${id}`, { token });
+    if (run.status === "completed") continue;
+    if (mode === "running" && node?.phase === "Running") {
+      // NOTE: the same hook writes both transitions so a delayed PATCH cannot reopen a finished check.
+      if (run.status === "queued") {
+        await request(`/repos/${repo}/check-runs/${id}`, {
+          token, method: "PATCH", body: { status: "in_progress", started_at: node.startedAt ?? new Date().toISOString(),
+            output: checkOutput(`${job} running`, process.env.DETAILS_URL, "Argo is running this job.") },
+        });
+      }
+      while (node?.phase === "Running") {
+        await delay(1000);
+        node = jobNode(await workflowStatus(), job);
+      }
+    }
+  }
+  let conclusion = mode === "job" ? args[1] : "skipped";
+  if (node?.phase === "Succeeded") conclusion = "success";
+  if (["Failed", "Error"].includes(node?.phase)) {
+    conclusion = /^(workflow shutdown with strategy:\s*|Stopped with strategy '\s*)(Stop|Terminate)\b/i.test(node.message ?? "")
+      ? "cancelled" : "failure";
+  }
+  const result = { success: "passed", failure: "failed", cancelled: "cancelled", skipped: "skipped" }[conclusion];
+  const title = `${job} ${result}`;
+  const lines = [`Commit \`${process.env.GITHUB_SHA.slice(0, 7)}\`.`];
+  const exitCode = node?.message?.match(/^main: Error \(exit code (\d+)\)$/);
+  if (exitCode) lines.push(`Job container exited with code \`${exitCode[1]}\`.`);
+  else if (node?.message) lines.push(node.message.slice(0, 3000).split(/\r?\n/).map(line => "    " + line).join("\n"));
+  if (conclusion === "success" && job === process.env.IMAGE_RESULT_JOB && process.env.IMAGE_REFERENCE) {
+    lines.push(`Published \`${process.env.IMAGE_REFERENCE}\`.`);
+  }
+  const log = conclusion === "skipped" ? undefined :
+    await jobLog(job).catch((error) => `Could not read the job log: ${error.message}`);
+  await complete(id, conclusion, checkOutput(title, process.env.DETAILS_URL, lines.join("\n\n"), log, conclusion));
+  console.log(`${job}: ${conclusion}`);
+}

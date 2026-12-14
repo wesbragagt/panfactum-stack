@@ -2,6 +2,12 @@
 
 set -eo pipefail
 
+# NOTE: the github-token container writes this when the module uses a GitHub App.
+if [[ -f /tmp/github_token ]]; then
+  GIT_USERNAME=x-access-token
+  GIT_PASSWORD=$(cat /tmp/github_token)
+fi
+
 if [[ -n $GIT_USERNAME ]] && [[ -z $GIT_PASSWORD ]]; then
   echo "If GIT_USERNAME is supplied, a GIT_PASSWORD must also be supplied." >&2
   exit 1

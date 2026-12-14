@@ -1,0 +1,47 @@
+output "registry" {
+  value = module.ecr_repos.registry
+}
+
+output "build_workflow_templates" {
+  description = "WorkflowTemplate name per project; submit with `argo submit -n <namespace> --from workflowtemplate/<name>`"
+  value       = { for key, build in module.build : key => build.name }
+}
+
+output "trusted_build" {
+  description = "Operator-controlled ECR publishing identity and configured image destination"
+  value = var.trusted_build == null ? null : {
+    namespace       = module.trusted_build_namespace[0].namespace
+    service_account = kubernetes_service_account.ecr_publisher[0].metadata[0].name
+    role_arn        = module.ecr_publisher_identity[0].role_arn
+    repository_url  = var.trusted_build.repository_url
+  }
+}
+
+output "push_workflow_templates" {
+  description = "WorkflowTemplate that each project's push Sensor submits"
+  value       = local.push_workflow_templates
+}
+
+output "webhook_repositories" {
+  description = "Repositories (owner/name) whose GitHub webhook deliveries the EventSource accepts"
+  value       = local.webhook_repositories
+}
+
+output "tf_runner" {
+  description = "Shared admin runner identity for tf-apply workflows; null without deploys"
+  value = length(var.deploys) == 0 ? null : {
+    service_account = kubernetes_service_account.tf_runner[0].metadata[0].name
+    namespace       = kubernetes_service_account.tf_runner[0].metadata[0].namespace
+    vault_role      = vault_kubernetes_auth_backend_role.tf_runner[0].role_name
+    role_arn        = module.tf_runner_workflow_identity[0].role_arn
+  }
+}
+
+output "slack" {
+  description = "Slack approval wiring: the EventSource spec behind the /slack HTTPRoute, the Sensor dependency (filters and approver allowlist) per deploy, and the Secret it reads; null when no deploy sets slack"
+  value = length(local.slack_deploys) == 0 ? null : {
+    event_source        = local.slack_event_source_spec
+    sensor_dependencies = local.slack_sensor_dependencies
+    secret              = local.slack_app_secret_name
+  }
+}

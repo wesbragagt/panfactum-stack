@@ -29,10 +29,22 @@ if aws ecr describe-images --repository-name "$IMAGE_REPO" --image-ids imageTag=
 fi
 
 ###########################################################
-## Step 4: Get BuildKit address
+## Step 4: Reach BuildKit through an API port-forward
 ###########################################################
-BUILDKIT_HOST=$(pf buildkit get-address --arch="$ARCH")
-export BUILDKIT_HOST
+# NOTE: BuildKit's TCP listener has no TLS, so a NetworkPolicy blocks direct pod traffic; port-forward uses Kubernetes auth.
+kubectl -n buildkit port-forward --address 127.0.0.1 "pod/buildkit-$ARCH-0" :1234 >"/tmp/forward-$ARCH.log" 2>&1 &
+FORWARD_PID=$!
+trap 'kill $FORWARD_PID 2>/dev/null || true' EXIT
+for _ in $(seq 1 20); do
+  PORT=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*$/\1/p' "/tmp/forward-$ARCH.log")
+  [[ -n $PORT ]] && break
+  sleep 1
+done
+if [[ -z $PORT ]]; then
+  cat "/tmp/forward-$ARCH.log" >&2
+  exit 1
+fi
+export BUILDKIT_HOST="tcp://127.0.0.1:$PORT"
 
 ###########################################################
 ## Step 5: Get the ECR credentials

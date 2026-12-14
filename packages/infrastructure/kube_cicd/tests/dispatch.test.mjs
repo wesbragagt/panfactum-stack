@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { test } from "node:test";
+
+const sha = "a".repeat(40);
+const ref = "refs/heads/demo/go-crud-ci";
+const source = {
+  name: "image",
+  on: { push: { branches: ["demo/go-crud-ci"], paths: ["apps/**"] } },
+  jobs: {
+    test: { image: "alpine", steps: [{ run: "true" }] },
+    publish: { needs: ["test"], build: { context: "apps", dockerfile: "apps/Dockerfile", platforms: ["linux/arm64"] } },
+  },
+};
+const publication = await import("../scripts/workflow-contract.mjs").then(({ createBuildRequest }) =>
+  createBuildRequest({ repo: "owner/repo", event: { name: "push", ref, sha }, build: source.jobs.publish.build,
+    projects: { "owner/repo": { refs: [ref], repository_url: "123456789012.dkr.ecr.us-east-2.amazonaws.com/test" } },
+    accountId: "123456789012" }));
+
+async function mock() {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const fs = (await import("node:fs")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const originalRead = fs.readFileSync;
+  fs.readFileSync = (path, ...args) => path === "/var/run/secrets/kubernetes.io/serviceaccount/token" ?
+    "fake-kube-token" : originalRead(path, ...args);
+  syncBuiltinESMExports();
+  process.env.GITHUB_APP_PRIVATE_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ format: "pem", type: "pkcs8" });
+  const { SCENARIO: scenario, HEAD_SHA: sha, SOURCE: source, PUBLICATION: publication } = process.env;
+  const file = ".argo/workflows/image.yaml";
+  globalThis.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/access_tokens")) return Response.json({ token: "fake-installation-token" });
+    if (path.endsWith("/check-runs/123")) return Response.json({
+      id: 123, app: { id: 1 }, status: "completed", conclusion: "failure", head_sha: sha,
+      external_id: JSON.stringify({ file, publication, event: { name: "push", ref: "refs/heads/demo/go-crud-ci" } }),
+    });
+    if (path.endsWith("/check-suites/321")) return Response.json({
+      id: 321, head_sha: sha, app: { id: 1 }, repository: { full_name: "owner/repo" },
+    });
+    if (path.endsWith("/check-suites/321/check-runs")) {
+      const ordinary = scenario.startsWith("suite-ordinary");
+      const run = { app: { id: 1 }, check_suite: { id: 321 }, head_sha: sha,
+        status: "completed", conclusion: "success",
+        external_id: JSON.stringify(ordinary ? { file, event: { name: "pull_request", pr: "7" } } :
+          { file, publication, event: { name: "push", ref: "refs/heads/demo/go-crud-ci" } }),
+      };
+      const query = new URL(url).searchParams;
+      if (query.get("filter") !== "all") throw new Error("historical check runs were excluded");
+      if (scenario === "suite-foreign") return Response.json({ check_runs: [
+        { ...run, app: { id: 2 } }, { ...run, head_sha: "b".repeat(40) }, { ...run, check_suite: { id: 999 } },
+      ] });
+      if (scenario === "suite-page" && query.get("page") === "1") {
+        return Response.json({ check_runs: Array(100).fill({ ...run, app: { id: 2 } }) });
+      }
+      return Response.json({ check_runs: [{ ...run, id: 123 }, { ...run, id: 124 }] });
+    }
+    if (path.endsWith("/permission")) {
+      if (scenario === "rerun-network") throw new Error("backend unavailable");
+      if (scenario === "rerun-malformed") return Response.json({});
+      const status = Number(scenario.split("-")[1]);
+      if (status) return new Response(null, { status });
+      return Response.json({ permission: (scenario === "rerun" || (scenario.startsWith("suite") && scenario !== "suite-read")) ? "write" : "read" });
+    }
+    if (path.includes("/compare/")) return Response.json({ files: [{ filename: "README.md" }] });
+    if (path.endsWith("/contents/.argo/workflows")) return Response.json([{ type: "file", name: "image.yaml", path: file }]);
+    if (path.endsWith("/contents/" + file)) return Response.json({ content: Buffer.from(source).toString("base64") });
+    if (path.endsWith("/check-runs")) {
+      process.stdout.write("CHECK " + options.body + "\n");
+      return Response.json({ id: 456 });
+    }
+    if (path.includes("/apis/argoproj.io/")) {
+      if (options.method === "GET") return new Response(null, { status: scenario.endsWith("duplicate") ? 200 : 404 });
+      process.stdout.write("WORKFLOW " + options.body + "\n");
+      return new Response(null, { status: scenario.endsWith("race") ? 409 : 201 });
+    }
+    throw new Error("Unexpected API request " + path);
+  };
+  await import(process.env.DISPATCH_URL);
+}
+
+function dispatch(scenario) {
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", `await (${mock.toString()})();`], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      SCENARIO: scenario, SOURCE: JSON.stringify(scenario === "invalid" ? { ...source, unsafe: true } : ["pr", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
+        name: "pr-tests", on: { pull_request: {} }, jobs: { test: source.jobs.test },
+      } : source), PUBLICATION: publication.id, HEAD_SHA: sha,
+      DISPATCH_URL: new URL("../scripts/dispatch.mjs", import.meta.url).href,
+      REPO: "owner/repo", REF: scenario === "wrong-ref" ? "refs/heads/untrusted" : ref,
+      EVENT: scenario.startsWith("suite") ? "check_suite" : scenario === "pr" ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
+      PR_NUMBER: "7", ACTION: "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
+      DELIVERY: scenario === "suite-second" ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
+      BEFORE_SHA: scenario === "path" ? "b".repeat(40) : "0".repeat(40),
+      ARGO_URL: "https://argo.example", NAMESPACE: "cicd", CHECK_RUN_ID: "123", SENDER: "actor", GITHUB_APP_ID: "1",
+      FILES_OVERRIDE: scenario === "override" ? JSON.stringify(source) : "",
+      BUILD_COORDINATOR_ACCOUNT: "trusted-coordinator",
+      BUILD_CONFIG: JSON.stringify({ account: "123456789012", projects: {
+        "owner/repo": { refs: [ref], repository_url: publication.repository },
+      } }),
+    },
+  });
+  if (/^rerun-(503|429|network|malformed)$/.test(scenario)) {
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /permission lookup failed/);
+    assert.doesNotMatch(result.stdout, /^(WORKFLOW|CHECK) /m);
+    return;
+  }
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /fake-kube-token|fake-installation-token|BEGIN PRIVATE KEY/);
+  return result.stdout;
+}
+
+test("push registers checks once inside the workflow and preserves its dependency", () => {
+  const output = dispatch("push");
+  assert.doesNotMatch(output, /^CHECK /m);
+  const workflow = JSON.parse(output.split("\n").find((line) => line.startsWith("WORKFLOW ")).slice(9));
+  assert.equal(workflow.metadata.name, publication.id);
+  assert.equal(workflow.metadata.labels["cicd.homelab/sha"], sha);
+  const templates = Object.fromEntries(workflow.spec.templates.map((template) => [template.name, template]));
+  assert.equal(templates.main.dag.tasks.find(({ name }) => name === "publish").depends, "register-checks.Succeeded && test.Succeeded");
+  assert.equal(templates["job-publish"].serviceAccountName, "trusted-coordinator");
+  assert.equal(templates["job-test"].serviceAccountName, undefined);
+  const registration = templates["register-checks"].container.env;
+  assert.equal(registration.find(({ name }) => name === "GITHUB_SHA").value, sha);
+});
+
+test("rejects nonmatching paths, untrusted refs, overrides and unauthorized reruns", () => {
+  for (const scenario of ["path", "wrong-ref", "override", "untrusted-rerun"]) {
+    assert.doesNotMatch(dispatch(scenario), /^WORKFLOW /m);
+  }
+});
+
+test("duplicate delivery and creation race do not create a second check set", () => {
+  assert.doesNotMatch(dispatch("duplicate"), /^(WORKFLOW|CHECK) /m);
+  assert.doesNotMatch(dispatch("race"), /^CHECK /m);
+});
+
+test("authorized rerun uses the original SHA with an attempt-specific workflow", () => {
+  const output = dispatch("rerun");
+  const workflow = JSON.parse(output.split("\n").find((line) => line.startsWith("WORKFLOW ")).slice(9));
+  assert.match(workflow.metadata.name, new RegExp(`^${publication.id}-[a-f0-9]{12}$`));
+  assert.equal(workflow.metadata.labels["cicd.homelab/sha"], sha);
+});
+
+test("ordinary PR jobs retain their checkout and Kata runner without publication", () => {
+  const output = dispatch("pr");
+  const lines = output.split("\n");
+  const check = JSON.parse(lines.find((line) => line.startsWith("CHECK ")).slice(6));
+  const workflow = JSON.parse(lines.find((line) => line.startsWith("WORKFLOW ")).slice(9));
+  assert.equal(check.head_sha, sha);
+  assert.equal(workflow.spec.templates.some(({ name }) => name === "register-checks"), false);
+  const job = workflow.spec.templates.find(({ name }) => name === "job-test");
+  assert.equal(JSON.parse(job.podSpecPatch).runtimeClassName, "kata");
+  assert.equal(job.initContainers[0].env.find(({ name }) => name === "GITHUB_REF").value, "refs/pull/7/head");
+  assert.doesNotMatch(JSON.stringify(job.container.env), /BUILD_CONFIG|AWS_ROLE_ARN|GITHUB_APP_PRIVATE_KEY/);
+});
+
+test("permission backend failures fail dispatch without creating checks or workflows", () => {
+  for (const failure of ["503", "429", "network", "malformed"]) dispatch(`rerun-${failure}`);
+});
+
+test("suite retry groups successful jobs and assigns each human delivery its own workflow", () => {
+  const workflows = (scenario) => dispatch(scenario).split("\n")
+    .filter((line) => line.startsWith("WORKFLOW ")).map((line) => JSON.parse(line.slice(9)));
+  const first = workflows("suite");
+  assert.equal(first.length, 1);
+  assert.match(first[0].metadata.name, new RegExp(`^${publication.id}-[a-f0-9]{12}$`));
+  assert.notEqual(first[0].metadata.name, workflows("suite-second")[0].metadata.name);
+  assert.equal(workflows("suite-duplicate").length, 0);
+});
+
+test("suite retries page past foreign checks and deny publication to readers and bots", () => {
+  assert.match(dispatch("suite-page"), /^WORKFLOW /m);
+  for (const scenario of ["suite-foreign", "suite-read", "suite-bot"]) {
+    assert.doesNotMatch(dispatch(scenario), /^(CHECK|WORKFLOW) /m);
+  }
+});
+
+test("ordinary suite retries register checks only in the winning workflow", () => {
+  for (const scenario of ["suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"]) {
+    const output = dispatch(scenario);
+    assert.doesNotMatch(output, /^CHECK /m);
+    const workflow = JSON.parse(output.split("\n").find((line) => line.startsWith("WORKFLOW ")).slice(9));
+    assert.equal(workflow.spec.templates[0].dag.tasks.find(({ name }) => name === "test").depends, "register-checks.Succeeded");
+  }
+});
+
+test("queued check summary links to this workflow and suite retries use their own URL", () => {
+  const direct = dispatch("pr");
+  const check = JSON.parse(direct.split("\n").find(line => line.startsWith("CHECK ")).slice(6));
+  assert.ok(check.output.summary.startsWith(`[View it on Argo](<${check.details_url}>)`));
+  const retry = JSON.parse(dispatch("suite-ordinary").split("\n").find(line => line.startsWith("WORKFLOW ")).slice(9));
+  const register = retry.spec.templates.find(template => template.name === "register-checks");
+  const registration = JSON.parse(register.container.env.find(entry => entry.name === "CHECK_REGISTRATION").value);
+  const reporterUrl = register.container.env.find(entry => entry.name === "DETAILS_URL").value;
+  assert.equal(registration.details_url, `https://argo.example/workflows/cicd/${retry.metadata.name}`);
+  assert.equal(reporterUrl, registration.details_url);
+  assert.notEqual(check.details_url, reporterUrl);
+});
+
+test("invalid workflow reports use the failed check icon", () => {
+  const output = dispatch("invalid");
+  const check = JSON.parse(output.split("\n").find(line => line.startsWith("CHECK ")).slice(6));
+  assert.equal(check.output.title, "❌ Invalid workflow file");
+});

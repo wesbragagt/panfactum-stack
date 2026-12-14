@@ -2,19 +2,19 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "6.40.0"
+      version = "6.73.0"
     }
     kubernetes = {
       source  = "hashicorp/kubernetes"
-      version = "2.35.0"
+      version = "3.5.0"
     }
     kubectl = {
       source  = "alekc/kubectl"
-      version = "2.1.6"
+      version = "3.0.1"
     }
     random = {
       source  = "hashicorp/random"
-      version = "3.8.1"
+      version = "3.9.1"
     }
     pf = {
       source  = "panfactum/pf"
@@ -94,4 +94,10 @@ module "aws_permissions" {
   iam_policy_json           = data.aws_iam_policy_document.aws_access.json
   ip_allow_list             = var.ip_allow_list
   annotate_service_account  = var.annotate_service_account
+
+  custom_oidc_enabled = var.oidc_provider != null
+  oidc_provider_arn   = try(var.oidc_provider.arn, null)
+  oidc_issuer_url     = try(var.oidc_provider.issuer_url, null)
+  # NOTE: IP restrictions discover EKS-tagged subnets, and self-managed nodes egress from changing public IPs.
+  ip_restrictions_enabled = var.oidc_provider == null
 }

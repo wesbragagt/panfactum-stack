@@ -2,15 +2,15 @@ terraform {
   required_providers {
     kubernetes = {
       source  = "hashicorp/kubernetes"
-      version = "2.35.0"
+      version = "3.5.0"
     }
     kubectl = {
       source  = "alekc/kubectl"
-      version = "2.1.6"
+      version = "3.0.1"
     }
     random = {
       source  = "hashicorp/random"
-      version = "3.8.1"
+      version = "3.9.1"
     }
     pf = {
       source  = "panfactum/pf"
@@ -529,6 +529,7 @@ module "workflow_perms" {
   service_account_namespace = var.namespace
   extra_aws_permissions     = var.extra_aws_permissions
   ip_allow_list             = var.ip_allow_list
+  oidc_provider             = var.oidc_provider
 }
 
 resource "kubernetes_config_map" "parallelism" {

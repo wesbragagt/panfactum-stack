@@ -2,15 +2,15 @@ terraform {
   required_providers {
     kubernetes = {
       source  = "hashicorp/kubernetes"
-      version = "2.35.0"
+      version = "3.5.0"
     }
     kubectl = {
       source  = "alekc/kubectl"
-      version = "2.1.6"
+      version = "3.0.1"
     }
     aws = {
       source  = "hashicorp/aws"
-      version = "6.40.0"
+      version = "6.73.0"
     }
     pf = {
       source  = "panfactum/pf"
@@ -57,6 +57,38 @@ resource "kubernetes_role_binding" "image_builder" {
     api_group = "rbac.authorization.k8s.io"
     kind      = "Role"
     name      = "buildkit-user"
+  }
+}
+
+resource "kubernetes_role" "buildkit_port_forward" {
+  metadata {
+    generate_name = "${var.name}-port-forward-"
+    namespace     = "buildkit"
+    labels        = module.image_builder_workflow.labels
+  }
+  rule {
+    api_groups     = [""]
+    resources      = ["pods/portforward"]
+    resource_names = [for arch, enabled in { arm64 = var.arm_builder_enabled, amd64 = var.amd_builder_enabled } : "buildkit-${arch}-0" if enabled]
+    verbs          = ["get", "create"]
+  }
+}
+
+resource "kubernetes_role_binding" "buildkit_port_forward" {
+  metadata {
+    generate_name = "${var.name}-port-forward-"
+    namespace     = "buildkit"
+    labels        = module.image_builder_workflow.labels
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = module.image_builder_workflow.service_account_name
+    namespace = var.namespace
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role.buildkit_port_forward.metadata[0].name
   }
 }
 
@@ -136,6 +168,7 @@ resource "kubernetes_config_map" "scripts" {
     "merge-manifests.sh" = file("${path.module}/scripts/merge-manifests.sh")
     "setup.sh"           = file("${path.module}/scripts/setup.sh")
     "scale-buildkit.sh"  = file("${path.module}/scripts/scale-buildkit.sh")
+    "github-token.mjs"   = file("${path.module}/scripts/github-token.mjs")
   }
 }
 
@@ -180,6 +213,7 @@ module "image_builder_workflow" {
     }
   )
   extra_aws_permissions = data.aws_iam_policy_document.image_builder.json
+  oidc_provider         = var.oidc_provider
   default_resources = {
     requests = {
       memory = "${var.memory_mb}Mi"
@@ -200,11 +234,26 @@ module "image_builder_workflow" {
           retries  = var.retry_max_attempts
         }
         containers = concat(
-          [
+          var.github_app_secret_name == null ? [] : [
             {
-              name    = "setup"
-              command = ["/scripts/setup.sh"]
-            },
+              # NOTE: the devShell image has no openssl, so node signs the App JWT. Only this container reads the private key.
+              name    = "github-token"
+              image   = "node:22-alpine"
+              command = ["node", "/scripts/github-token.mjs"]
+              env = concat(
+                module.image_builder_workflow.env,
+                [for env, key in { GITHUB_APP_ID = "app_id", GITHUB_INSTALLATION_ID = "installation_id", GITHUB_APP_PRIVATE_KEY = "private_key" } : {
+                  name                           = env
+                  valueFrom                      = { secretKeyRef = { name = var.github_app_secret_name, key = key } }
+                }]
+              )
+            }
+          ],
+          [
+            merge(
+              { name = "setup", command = ["/scripts/setup.sh"] },
+              var.github_app_secret_name == null ? {} : { dependencies = ["github-token"] }
+            ),
             {
               name = "scale-buildkit"
               command = [for arg in [
