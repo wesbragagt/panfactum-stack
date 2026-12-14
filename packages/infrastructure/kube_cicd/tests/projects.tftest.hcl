@@ -131,6 +131,15 @@ run "github_sensor_event_filter_anchored" {
   }
 }
 
+run "dispatch_installs_nothing_at_run_time" {
+  command = plan
+
+  assert {
+    condition     = !strcontains(yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].container.command[0], "npm") && !strcontains(join(" ", yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].container.command), "install")
+    error_message = "The dispatch container must not install packages from a registry at run time"
+  }
+}
+
 run "push_sensor_branch_filter_escaped" {
   command = plan
 

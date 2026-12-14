@@ -1,11 +1,10 @@
 import { checkOutput, queuedOutput } from "./check-output.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { repoToken, request } from "./github.mjs";
+import { parse } from "./yaml.mjs";
 import { createBuildRequest, createsImage, isCommitSha, matchesWorkflow, validateWorkflow } from "./workflow-contract.mjs";
 
-const YAML = createRequire("/tmp/deps/")("yaml");
 const env = process.env;
 const repo = env.REPO;
 const token = await repoToken(repo, { contents: "read", checks: "write", pull_requests: "read" });
@@ -331,7 +330,7 @@ async function dispatch(retryGroup) {
   for (const { path, text } of files) {
     let doc;
     try {
-      doc = YAML.parse(text);
+      doc = parse(text);
     } catch (error) {
       invalid.push(`${path}: ${error.message}`);
       continue;

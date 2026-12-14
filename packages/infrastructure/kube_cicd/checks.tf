@@ -165,7 +165,7 @@ resource "kubectl_manifest" "dispatch_template" {
         }
         container = {
           image   = local.node_image
-          command = ["sh", "-ec", "npm install --silent --no-save --ignore-scripts --prefix /tmp/deps yaml@2.6.1 && node /scripts/dispatch.mjs"]
+          command = ["node", "/scripts/dispatch.mjs"]
           env = concat(
             [for name in concat(local.dispatch_parameters, ["files_override"]) : {
               name  = upper(name)
