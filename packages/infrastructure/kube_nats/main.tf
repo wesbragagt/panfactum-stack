@@ -96,12 +96,12 @@ module "server_certs" {
 * NATS Deployment
 ***************************************/
 
+# NOTE: Vendored from oci://registry-1.docker.io/bitnamicharts/nats:8.5.1. Chart sha256 1e6c0525214b6e74b62e1a4df752707757d13835335f13d5900538f3f8daaee6, OCI manifest sha256:afcee6a30b3c1c2b7644425bcfa43b06605e39373fce66978953a5ff7afd6a8b.
+# NOTE: Docker Hub limits anonymous pulls to 100 per hour per IP, so plans and tests read the chart from charts/ instead.
 resource "helm_release" "nats" {
   namespace       = var.namespace
   name            = random_id.id.hex
-  repository      = "oci://registry-1.docker.io/bitnamicharts"
-  chart           = "nats"
-  version         = var.helm_version
+  chart           = "${path.module}/charts/nats-${var.helm_version}.tgz"
   recreate_pods   = false
   atomic          = var.wait
   cleanup_on_fail = var.wait
@@ -235,6 +235,13 @@ resource "helm_release" "nats" {
   depends_on = [
     kubectl_manifest.sts_fixup,
   ]
+
+  lifecycle {
+    precondition {
+      condition     = fileexists("${path.module}/charts/nats-${var.helm_version}.tgz")
+      error_message = "No vendored NATS chart for helm_version ${var.helm_version}. Run: helm pull oci://registry-1.docker.io/bitnamicharts/nats --version ${var.helm_version} --destination ${path.module}/charts, then record its sha256 in the NOTE above helm_release.nats."
+    }
+  }
 }
 
 locals {
