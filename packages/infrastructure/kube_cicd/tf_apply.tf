@@ -4,7 +4,7 @@ module "constants" {
 
 locals {
   tf_runner_container = {
-    image   = module.constants.images.devShell.image
+    image   = local.dev_shell_image
     command = ["bash", "/scripts/tf-apply.sh"]
     env = [for name, value in {
       CI                  = "true"
@@ -166,7 +166,7 @@ resource "kubectl_manifest" "tf_apply" {
           automountServiceAccountToken = false
           executor                     = { serviceAccountName = kubernetes_service_account.executor.metadata[0].name }
           container = {
-            image   = module.constants.images.devShell.image
+            image   = local.dev_shell_image
             command = ["bash", "/scripts/tf-apply-slack.sh", "post"]
             env = concat([for name, value in {
               CHANNEL      = slack.channel

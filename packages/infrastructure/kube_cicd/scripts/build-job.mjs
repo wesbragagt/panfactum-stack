@@ -35,7 +35,7 @@ const kube = (args, options) => run("kubectl", [...kubeArgs, ...args], {
 const value = (name, value) => ({ name, value });
 const mount = { name: "scripts", mountPath: "/scripts", readOnly: true };
 
-async function start(kind, { account, packages, token }) {
+async function start(kind, { account, token }) {
   const attempt = createHash("sha256").update(env.WORKFLOW_NAME).digest("hex").slice(0, 32);
   const name = `image-${attempt}-${kind}`;
   const pod = {
@@ -54,9 +54,13 @@ async function start(kind, { account, packages, token }) {
       volumes: [{ name: "scripts", configMap: { name: config.scripts } }],
       containers: [{
         name: "main",
-        image: "public.ecr.aws/docker/library/node:22-alpine",
-        command: ["sh", "-ec", `apk add --no-cache ${packages}; touch /tmp/ready; exec sleep 2700`],
+        image: config.image,
+        // NOTE: the devShell image has no /tmp.
+        command: ["sh", "-ec", "mkdir -p -m 1777 /tmp && touch /tmp/ready && exec sleep 2700"],
         env: [
+          value("PATH", config.path),
+          value("HOME", "/tmp"),
+          value("TMPDIR", "/tmp"),
           value("AWS_EC2_METADATA_DISABLED", "true"),
           value("BUILDKIT_NAMESPACE", config.builder.namespace),
           value("BUILDKIT_STATEFULSET", config.builder.statefulset),
@@ -141,7 +145,7 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => {
 
 try {
   await checkout();
-  const builder = await start("builder", { account: config.client, packages: "kubectl buildctl", token: true });
+  const builder = await start("builder", { account: config.client, token: true });
   await upload(builder, join(scratch, "source.tar"), "/tmp/source.tar");
   await kube(["exec", builder, "--", "node", "/scripts/build-source.mjs", JSON.stringify(build)]);
   const archive = join(scratch, "image.oci");
@@ -153,7 +157,7 @@ try {
   }
   await kube(["delete", "pod", builder, "--wait=false"]);
   pods.splice(pods.indexOf(builder), 1);
-  const publisher = await start("publisher", { account: config.publisher, packages: "aws-cli skopeo jq", token: false });
+  const publisher = await start("publisher", { account: config.publisher, token: false });
   await upload(publisher, archive, "/tmp/input.oci");
   await kube(["exec", publisher, "--", "sh", "-ec",
     'exec sh /scripts/reconcile-image.sh "$@" < /tmp/input.oci', "--",

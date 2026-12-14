@@ -14,6 +14,7 @@ output "trusted_build" {
     service_account = kubernetes_service_account.ecr_publisher[0].metadata[0].name
     role_arn        = module.ecr_publisher_identity[0].role_arn
     repository_url  = var.trusted_build.repository_url
+    image           = local.dev_shell_image
   }
 }
 

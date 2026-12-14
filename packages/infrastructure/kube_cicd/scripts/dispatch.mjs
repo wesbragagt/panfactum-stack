@@ -211,9 +211,11 @@ function render(doc, file, name, checkRuns, build, origin, deferred = Boolean(bu
     serviceAccountName: env.BUILD_COORDINATOR_ACCOUNT,
     automountServiceAccountToken: true,
     container: {
-      image: env.NODE_IMAGE,
-      command: ["sh", "-ec", "apk add --no-cache git kubectl && node /scripts/build-job.mjs"],
+      image: JSON.parse(env.BUILD_CONFIG).image,
+      // NOTE: the devShell image has no /tmp, which build-job.mjs and git use.
+      command: ["sh", "-ec", "mkdir -p -m 1777 /tmp && exec node /scripts/build-job.mjs"],
       env: [
+        { name: "PATH", value: JSON.parse(env.BUILD_CONFIG).path },
         ...appEnv,
         { name: "BUILD_REQUEST", value: JSON.stringify(build) },
         { name: "BUILD_CONFIG", value: env.BUILD_CONFIG },

@@ -19,7 +19,9 @@ kube() {
   kubectl --context "$context" --namespace "$namespace" "$@"
 }
 
-pod=$(jq -n --arg namespace "$namespace" --arg account "$account" '
+image=$(jq -er .image "$config")
+
+pod=$(jq -n --arg namespace "$namespace" --arg account "$account" --arg image "$image" '
   {
     apiVersion: "v1",
     kind: "Pod",
@@ -39,9 +41,9 @@ pod=$(jq -n --arg namespace "$namespace" --arg account "$account" '
       securityContext: {seccompProfile: {type: "RuntimeDefault"}},
       containers: [{
         name: "publisher",
-        image: "public.ecr.aws/docker/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63",
-        command: ["sh", "-ec", "apk add --no-cache aws-cli skopeo jq; touch /tmp/ready; exec sleep 900"],
-        env: [{name: "AWS_EC2_METADATA_DISABLED", value: "true"}],
+        image: $image,
+        command: ["sh", "-ec", "mkdir -p -m 1777 /tmp && touch /tmp/ready && exec sleep 900"],
+        env: [{name: "AWS_EC2_METADATA_DISABLED", value: "true"}, {name: "HOME", value: "/tmp"}, {name: "TMPDIR", value: "/tmp"}],
         readinessProbe: {exec: {command: ["test", "-f", "/tmp/ready"]}, periodSeconds: 2},
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}},
         resources: {requests: {cpu: "250m", memory: "256Mi"}, limits: {memory: "512Mi"}}
@@ -103,4 +105,4 @@ kube exec -i "$pod" -c publisher -- sh -ec '
     test "$actual" = "$digest"
     printf "Verified linux/%s %s\n" "$arch" "$actual"
   done < "$scratch/platforms"
-' -- "$repository" "$tag" "$role" < "$archive"
+' -- "$repository" "$tag" "$role" <"$archive"

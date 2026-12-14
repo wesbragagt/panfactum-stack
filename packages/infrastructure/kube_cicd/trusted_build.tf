@@ -72,7 +72,10 @@ locals {
     client    = kubernetes_service_account.buildkit_client[0].metadata[0].name
     publisher = kubernetes_service_account.ecr_publisher[0].metadata[0].name
     role      = module.ecr_publisher_identity[0].role_arn
-    scripts   = kubernetes_config_map.build_scripts[0].metadata[0].name
+    image     = local.dev_shell_image
+    # NOTE: the devShell image has Node.js only in its Nix store, not on PATH; this path belongs to the pinned digest.
+    path    = "/nix/store/cv3yxgf7zp70wk8d8lg5zi84lg35nyxs-nodejs-22.22.0/bin:/usr/local/bin:/usr/bin:/bin"
+    scripts = kubernetes_config_map.build_scripts[0].metadata[0].name
     projects = {
       for repository, refs in var.trusted_build.trusted_refs : repository => {
         refs           = refs

@@ -131,12 +131,22 @@ run "github_sensor_event_filter_anchored" {
   }
 }
 
-run "dispatch_installs_nothing_at_run_time" {
+run "terraform_templates_use_digest_pinned_images" {
   command = plan
 
+  variables {
+    deploys = { example = { tf_apply_dir = "environments/prod/us-east-2/example" } }
+  }
+
   assert {
-    condition     = !strcontains(yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].container.command[0], "npm") && !strcontains(join(" ", yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].container.command), "install")
-    error_message = "The dispatch container must not install packages from a registry at run time"
+    condition = alltrue([for image in concat(
+      [yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].container.image],
+      flatten([for template in yamldecode(kubectl_manifest.tf_apply["example"].yaml_body).spec.templates : concat(
+        [for container in try([template.container], []) : container.image],
+        [for container in try(template.initContainers, []) : container.image],
+      )]),
+    ) : can(regex("@sha256:[0-9a-f]{64}$", image))])
+    error_message = "Images the module runs in cicd must be pinned by digest"
   }
 }
 

@@ -1,5 +1,7 @@
 locals {
-  node_image        = "node:22-alpine"
+  node_image = "public.ecr.aws/docker/library/node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498"
+  # NOTE: the digest is the multi-arch index of the devShell tag in module.constants; the tag is ignored once a digest is present, so update both together.
+  dev_shell_image   = "${module.constants.images.devShell.image}@sha256:96409ce7242b0362cc872254791ff527bcd0b49034ae55c0c45aab99c9dcfee0"
   event_source_name = "github"
 
   # NOTE: the cluster default 100Mi limit OOM-kills Argo's init container.

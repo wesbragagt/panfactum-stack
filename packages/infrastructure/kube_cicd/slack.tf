@@ -147,7 +147,7 @@ resource "kubectl_manifest" "slack_approver" {
       templates = [{
         name = "decide"
         container = {
-          image   = module.constants.images.devShell.image
+          image   = local.dev_shell_image
           command = ["bash", "/scripts/tf-apply-slack.sh", "decide"]
           env = concat(
             [for name in concat(["deploy"], keys(local.slack_click_fields)) : { name = upper(name), value = "{{workflow.parameters.${name}}}" }],

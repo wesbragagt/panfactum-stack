@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const sha = "a".repeat(40);
@@ -12,6 +13,7 @@ const source = {
     publish: { needs: ["test"], build: { context: "apps", dockerfile: "apps/Dockerfile", platforms: ["linux/arm64"] } },
   },
 };
+const pinned = (name) => `registry.example/${name}@sha256:${"c".repeat(64)}`;
 const publication = await import("../scripts/workflow-contract.mjs").then(({ createBuildRequest }) =>
   createBuildRequest({ repo: "owner/repo", event: { name: "push", ref, sha }, build: source.jobs.publish.build,
     projects: { "owner/repo": { refs: [ref], repository_url: "123456789012.dkr.ecr.us-east-2.amazonaws.com/test" } },
@@ -84,19 +86,23 @@ function dispatch(scenario) {
     encoding: "utf8",
     env: {
       ...process.env,
-      SCENARIO: scenario, SOURCE: JSON.stringify(scenario === "invalid" ? { ...source, unsafe: true } : ["pr", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
+      SCENARIO: scenario, SOURCE: JSON.stringify(scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
+        name: "pr-tests", on: { pull_request: {} }, jobs: { test: { image: "docker:28-cli", docker: true, steps: [{ run: "true" }] } },
+      } : ["pr", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: source.jobs.test },
       } : source), PUBLICATION: publication.id, HEAD_SHA: sha,
       DISPATCH_URL: new URL("../scripts/dispatch.mjs", import.meta.url).href,
       REPO: "owner/repo", REF: scenario === "wrong-ref" ? "refs/heads/untrusted" : ref,
-      EVENT: scenario.startsWith("suite") ? "check_suite" : scenario === "pr" ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
+      EVENT: scenario.startsWith("suite") ? "check_suite" : scenario.startsWith("pr") ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
       PR_NUMBER: "7", ACTION: "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
       DELIVERY: scenario === "suite-second" ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
       BEFORE_SHA: scenario === "path" ? "b".repeat(40) : "0".repeat(40),
       ARGO_URL: "https://argo.example", NAMESPACE: "cicd", CHECK_RUN_ID: "123", SENDER: "actor", GITHUB_APP_ID: "1",
       FILES_OVERRIDE: scenario === "override" ? JSON.stringify(source) : "",
       BUILD_COORDINATOR_ACCOUNT: "trusted-coordinator",
-      BUILD_CONFIG: JSON.stringify({ account: "123456789012", projects: {
+      NODE_IMAGE: pinned("node"), DOCKER_CLI_IMAGE: pinned("docker-cli"), DOCKER_DAEMON_IMAGE: pinned("docker-dind"),
+      REPORT_SERVICE_ACCOUNT: "report", DOCKER_COORDINATOR_ACCOUNT: "docker-coordinator", DOCKER_NAMESPACE: "docker",
+      BUILD_CONFIG: JSON.stringify({ image: pinned("dev-shell"), path: "/tools/bin:/bin", account: "123456789012", projects: {
         "owner/repo": { refs: [ref], repository_url: publication.repository },
       } }),
     },
@@ -206,4 +212,24 @@ test("invalid workflow reports use the failed check icon", () => {
   const output = dispatch("invalid");
   const check = JSON.parse(output.split("\n").find(line => line.startsWith("CHECK ")).slice(6));
   assert.equal(check.output.title, "❌ Invalid workflow file");
+});
+
+test("every template container dispatch creates is digest-pinned and installs nothing at run time", () => {
+  const callerImages = new Set(["alpine", "docker:28-cli"]);
+  for (const scenario of ["push", "pr", "pr-docker"]) {
+    const workflow = JSON.parse(dispatch(scenario).split("\n").find((line) => line.startsWith("WORKFLOW ")).slice(9));
+    const containers = workflow.spec.templates.flatMap((template) => [template.container, ...(template.initContainers ?? [])]).filter(Boolean);
+    assert.ok(containers.length > 1, scenario);
+    for (const container of containers.filter(({ image }) => !callerImages.has(image))) {
+      assert.match(container.image, /@sha256:[0-9a-f]{64}$/, `${scenario}: ${container.image}`);
+      assert.doesNotMatch(JSON.stringify([container.command, container.args]), /\b(npm|npx|pnpm|yarn|pip3?|apk add|apt(-get)?)\b/, scenario);
+    }
+  }
+});
+
+test("scripts install nothing at run time", () => {
+  const dir = new URL("../scripts/", import.meta.url);
+  for (const file of readdirSync(dir).filter((name) => name !== "vendor-yaml.sh" && name !== "yaml.mjs")) {
+    assert.doesNotMatch(readFileSync(new URL(file, dir), "utf8"), /\b(npm (i|install)|npx|pnpm|yarn (add|install)|pip3? install|apk add|apt(-get)? install)\b/, file);
+  }
 });

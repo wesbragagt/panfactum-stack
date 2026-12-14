@@ -1,4 +1,4 @@
-// NOTE: esbuild 0.24.0 bundle of yaml@2.6.1 (browser/index.js, exports parse only). Source tarball integrity sha512-7r0XPzioN/Q9kXBro/XPnA6kznR73DHq+GXh5ON7ZozRO6aMjbmiBuKste2wslTFkC5d1dw0GooOCepZXJ2SAg== (npm registry dist.integrity). Vendored so dispatch fetches no code at run time.
+// NOTE: esbuild 0.24.0 bundle of yaml@2.6.1 (browser/index.js, exports parse only), built by scripts/vendor-yaml.sh with esbuild entry.mjs --bundle --format=esm. Source tarball integrity sha512-7r0XPzioN/Q9kXBro/XPnA6kznR73DHq+GXh5ON7ZozRO6aMjbmiBuKste2wslTFkC5d1dw0GooOCepZXJ2SAg== (npm registry dist.integrity). Bundle sha256 (this line excluded) d17a74397ddfeac33aef28570417350bf7e66b4ee60a0c959b21c3e794a4dc19. Vendored so dispatch fetches no code at run time.
 // pkg/package/browser/dist/nodes/identity.js
 var ALIAS = Symbol.for("yaml.alias");
 var DOC = Symbol.for("yaml.document");
