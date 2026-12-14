@@ -239,7 +239,7 @@ resource "helm_release" "nats" {
   lifecycle {
     precondition {
       condition     = fileexists("${path.module}/charts/nats-${var.helm_version}.tgz")
-      error_message = "No vendored NATS chart for helm_version ${var.helm_version}. Run: helm pull oci://registry-1.docker.io/bitnamicharts/nats --version ${var.helm_version} --destination ${path.module}/charts, then record its sha256 in the NOTE above helm_release.nats."
+      error_message = "No vendored NATS chart for helm_version ${var.helm_version}. Run: helm pull oci://registry-1.docker.io/bitnamicharts/nats --version ${var.helm_version} --destination ${path.module}/charts, then git add -f the tarball (*.tgz is gitignored) and record its sha256 in the NOTE above helm_release.nats."
     }
   }
 }
