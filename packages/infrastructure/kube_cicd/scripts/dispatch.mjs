@@ -212,8 +212,9 @@ function render(doc, file, name, checkRuns, build, origin, deferred = Boolean(bu
     automountServiceAccountToken: true,
     container: {
       image: JSON.parse(env.BUILD_CONFIG).image,
-      // NOTE: the devShell image has no /tmp, which build-job.mjs and git use.
-      command: ["sh", "-ec", "mkdir -p -m 1777 /tmp && exec node /scripts/build-job.mjs"],
+      // NOTE: the devShell image has no /tmp, which build-job.mjs and git use. Its Node.js exists only in a Nix store
+      // path whose hash differs per CPU architecture, and this step runs on whichever architecture the workflow selects.
+      command: ["sh", "-ec", 'mkdir -p -m 1777 /tmp && for node in /nix/store/*-nodejs-22.22.0/bin/node; do exec "$node" /scripts/build-job.mjs; done'],
       env: [
         { name: "PATH", value: JSON.parse(env.BUILD_CONFIG).path },
         ...appEnv,

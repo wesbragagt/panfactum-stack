@@ -105,4 +105,4 @@ kube exec -i "$pod" -c publisher -- sh -ec '
     test "$actual" = "$digest"
     printf "Verified linux/%s %s\n" "$arch" "$actual"
   done < "$scratch/platforms"
-' -- "$repository" "$tag" "$role" <"$archive"
+' -- "$repository" "$tag" "$role" < "$archive"

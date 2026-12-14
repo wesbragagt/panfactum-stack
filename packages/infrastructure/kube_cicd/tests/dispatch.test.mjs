@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 const sha = "a".repeat(40);
@@ -231,5 +233,29 @@ test("scripts install nothing at run time", () => {
   const dir = new URL("../scripts/", import.meta.url);
   for (const file of readdirSync(dir).filter((name) => name !== "vendor-yaml.sh" && name !== "yaml.mjs")) {
     assert.doesNotMatch(readFileSync(new URL(file, dir), "utf8"), /\b(npm (i|install)|npx|pnpm|yarn (add|install)|pip3? install|apk add|apt(-get)? install)\b/, file);
+  }
+});
+
+test("build coordinator starts Node from a Nix store path of either architecture", () => {
+  const workflow = JSON.parse(dispatch("push").split("\n").find((line) => line.startsWith("WORKFLOW ")).slice(9));
+  const [shell, flag, script] = workflow.spec.templates.find(({ name }) => name === "job-publish").container.command;
+  const start = (root) => spawnSync(shell, [flag, script.replaceAll("/nix/store", root)], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  for (const hash of ["cv3yxgf7zp70wk8d8lg5zi84lg35nyxs", "2hzivwi1fq7gyn42nxf1299ydza2qvqq"]) {
+    const root = mkdtempSync(join(tmpdir(), "nix-store-"));
+    try {
+      mkdirSync(join(root, `${hash}-nodejs-22.22.0`, "bin"), { recursive: true });
+      const node = join(root, `${hash}-nodejs-22.22.0`, "bin", "node");
+      writeFileSync(node, `#!/bin/sh\necho "started ${hash} $1"\n`);
+      chmodSync(node, 0o755);
+      assert.equal(start(root).stdout.trim(), `started ${hash} /scripts/build-job.mjs`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const empty = mkdtempSync(join(tmpdir(), "nix-store-"));
+  try {
+    assert.notEqual(start(empty).status, 0);
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
   }
 });
