@@ -7,11 +7,18 @@ import { isCommitSha, matchesWorkflow, validateWorkflow } from "./workflow-contr
 
 const env = process.env;
 const repo = env.REPO;
-const token = await repoToken(repo, { contents: "read", checks: "write", pull_requests: "read" });
+// NOTE: exit code 64 tells the template (checks.tf) not to retry; a run without a valid delivery would otherwise create a second set of Workflows.
+const retryable = /^[0-9a-f-]{36}$/i.test(env.DELIVERY ?? "");
+const failExit = retryable ? 1 : 64;
+const token = await repoToken(repo, { contents: "read", checks: "write", pull_requests: "read" }).catch((error) => {
+  console.error(error);
+  process.exit(failExit);
+});
 const jobRetryLimit = 1;
 const gh = (path, options = {}) => request(path, { token, ...options });
 
 try {
+  if (env.DELIVERY && !retryable) throw new Error("The delivery ID is not a UUID");
   let event = {
     name: env.EVENT,
     ref: env.REF,
@@ -400,8 +407,7 @@ try {
 } catch (error) {
   console.error(error);
   // NOTE: only the last attempt posts the check, so retries leave at most one failure check per SHA and event.
-  // NOTE: the template does not retry a run without a delivery (checks.tf), so its only attempt is the last.
-  const last = !env.DELIVERY || !env.DISPATCH_ATTEMPT || Number(env.DISPATCH_ATTEMPT) >= Number(env.DISPATCH_RETRY_LIMIT);
+  const last = !retryable || !env.DISPATCH_ATTEMPT || Number(env.DISPATCH_ATTEMPT) >= Number(env.DISPATCH_RETRY_LIMIT);
   if (last && isCommitSha(env.HEAD_SHA)) {
     const detail = String(error.message).replaceAll(token, "***").slice(0, 1000);
     await gh(`/repos/${repo}/check-runs`, {
@@ -415,5 +421,5 @@ try {
       },
     }).catch((postError) => console.error(`Posting the dispatch failure check failed: ${postError.message}`));
   }
-  process.exit(1);
+  process.exit(failExit);
 }

@@ -167,8 +167,8 @@ resource "kubectl_manifest" "dispatch_template" {
         retryStrategy = {
           limit       = local.dispatch_retry_limit
           retryPolicy = "Always"
-          # NOTE: without a delivery the Workflow names are random, so a retry would create a second set of Workflows.
-          expression = "'{{inputs.parameters.delivery}}' != ''"
+          # NOTE: dispatch.mjs exits 64 when the delivery is empty or not a UUID, because random Workflow names make a retry create a second set. No parameter is interpolated into the expression, so a webhook header cannot inject into it.
+          expression = "lastRetry.exitCode != '64'"
           backoff    = { duration = "10s", factor = 2, maxDuration = "5m" }
         }
         inputs = {
@@ -233,10 +233,13 @@ locals {
     name            = name
     eventSourceName = local.event_source_name
     filters = {
-      data = [for filter in concat([
+      data = concat([for filter in concat([
         { path = "headers.X-Github-Event.0", type = "string", value = [name] },
         { path = "body.repository.full_name", type = "string", value = var.checks.repositories },
-      ], filters) : filter.type != "string" ? filter : merge(filter, { value = [for v in filter.value : "^${replace(v, local.filter_metachars, "\\$1")}$"] })]
+        ], filters) : filter.type != "string" ? filter : merge(filter, { value = [for v in filter.value : "^${replace(v, local.filter_metachars, "\\$1")}$"] })], [
+        # NOTE: GitHub's HMAC does not cover this header, and the value reaches Workflow names and dispatch.mjs.
+        { path = "headers.X-Github-Delivery.0", type = "string", value = ["^[0-9a-fA-F-]{36}$"] },
+      ])
     }
   }]
 }

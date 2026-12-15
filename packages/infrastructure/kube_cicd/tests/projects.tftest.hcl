@@ -142,12 +142,17 @@ run "terraform_templates_use_digest_pinned_images" {
   }
 }
 
-run "dispatch_retries_only_runs_with_a_delivery" {
+run "dispatch_retry_gate_interpolates_no_parameter" {
   command = plan
 
   assert {
-    condition     = try(yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].retryStrategy.expression, "") == "'{{inputs.parameters.delivery}}' != ''"
-    error_message = "The dispatch retry must be gated on the delivery ID, so a run without one makes one attempt"
+    condition     = try(yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].retryStrategy.expression, "") == "lastRetry.exitCode != '64'"
+    error_message = "The dispatch retry gate must test the exit code only, never interpolated parameters"
+  }
+
+  assert {
+    condition     = alltrue([for dependency in output.github_sensor_dependencies : contains([for filter in dependency.filters.data : jsonencode([filter.path, filter.value])], jsonencode(["headers.X-Github-Delivery.0", ["^[0-9a-fA-F-]{36}$"]]))])
+    error_message = "Every github Sensor dependency must accept only a UUID delivery ID"
   }
 }
 
