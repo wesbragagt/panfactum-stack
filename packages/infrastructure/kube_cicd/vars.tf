@@ -127,22 +127,59 @@ variable "projects" {
 }
 
 variable "trusted_build" {
-  description = "Cluster OIDC settings and existing ECR destination for operator-controlled builds. Pushes to main of trusted_repositories (owner/name) publish images."
+  description = "Cluster OIDC settings, existing ECR destination and BuildKit builder for operator-controlled image publishing. Each images entry publishes <repository_url>:<sha> when a push to main of its repository (owner/name) changes a file under paths; omitted or empty paths match every push."
   type = object({
-    oidc_provider_arn    = string
-    oidc_issuer_url      = string
-    repository_url       = string
-    trusted_repositories = optional(list(string), [])
+    oidc_provider_arn = string
+    oidc_issuer_url   = string
+    repository_url    = string
     builder = optional(object({
       namespace   = string
       statefulset = string
     }))
+    images = optional(map(object({
+      repository = string
+      context    = string
+      dockerfile = string
+      platforms  = list(string)
+      paths      = optional(list(string), [])
+    })), {})
   })
   default = null
 
+  # NOTE: the key names WorkflowTemplate trusted-build-<key> and its Workflows trusted-build-<key>-<12 SHA characters>,
+  # which must fit the 63 character label value limit.
   validation {
-    condition     = var.trusted_build == null ? true : alltrue([for repo in var.trusted_build.trusted_repositories : can(regex("^[^/]+/[^/]+$", repo))])
-    error_message = "Each trusted repository must be owner/name; only its main branch publishes."
+    condition     = var.trusted_build == null ? true : alltrue([for key in keys(var.trusted_build.images) : can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", key)) && length(key) <= 36])
+    error_message = "Each trusted_build.images key must be kebab-case and at most 36 characters."
+  }
+
+  validation {
+    condition     = var.trusted_build == null ? true : alltrue([for image in values(var.trusted_build.images) : can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", image.repository))])
+    error_message = "Each trusted_build.images repository must be owner/name; only its main branch publishes."
+  }
+
+  validation {
+    condition = var.trusted_build == null ? true : alltrue(flatten([for image in values(var.trusted_build.images) : [
+      image.context == "." || can(regex("^([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$", image.context)),
+      can(regex("^([A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+$", image.dockerfile)),
+      [for part in concat(split("/", image.context), split("/", image.dockerfile)) : !contains(["..", ".git"], part)],
+      image.context == "." || !contains(split("/", image.context), "."),
+      !contains(split("/", image.dockerfile), "."),
+    ]]))
+    error_message = "Each trusted_build.images context and dockerfile must be a repository-relative path without '.', '..' or '.git' parts."
+  }
+
+  validation {
+    condition = var.trusted_build == null ? true : alltrue([for image in values(var.trusted_build.images) :
+      length(image.platforms) > 0 && length(distinct(image.platforms)) == length(image.platforms) &&
+      length(setsubtract(image.platforms, ["linux/amd64", "linux/arm64"])) == 0
+    ])
+    error_message = "Each trusted_build.images platforms must be a unique, non-empty list of linux/amd64 and linux/arm64."
+  }
+
+  validation {
+    condition     = var.trusted_build == null ? true : length(var.trusted_build.images) == 0 || var.trusted_build.builder != null
+    error_message = "trusted_build.images needs trusted_build.builder."
   }
 }
 

@@ -28,6 +28,11 @@ output "push_sensor_dependencies" {
   value       = local.push_dependencies
 }
 
+output "trusted_build_sensor_dependencies" {
+  description = "Event dependency (data filters and path script) per trusted_build.images key of the trusted-build Sensor"
+  value       = local.trusted_build_dependencies
+}
+
 output "github_sensor_dependencies" {
   description = "Event dependency (anchored data filters) of the github Sensor that receives pull request, push and check events"
   value       = local.github_sensor_dependencies

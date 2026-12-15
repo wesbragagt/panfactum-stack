@@ -142,15 +142,169 @@ run "terraform_templates_use_digest_pinned_images" {
   }
 }
 
-run "rejects_trusted_repository_with_ref" {
+run "trusted_build_starts_only_from_its_push_sensor" {
   command = plan
 
   variables {
     trusted_build = {
-      oidc_provider_arn    = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-      oidc_issuer_url      = "https://oidc.example"
-      repository_url       = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-      trusted_repositories = ["owner/infra/refs/heads/release"]
+      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+      oidc_issuer_url   = "https://oidc.example"
+      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      images = {
+        app   = { repository = "owner/app.v2", context = "apps/app", dockerfile = "apps/app/Dockerfile", platforms = ["linux/arm64"], paths = ["apps/app/**"] }
+        other = { repository = "owner/other", context = ".", dockerfile = "Dockerfile", platforms = ["linux/amd64", "linux/arm64"] }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(module.trusted_build_sensor) == 1 && toset(keys(output.trusted_build_sensor_dependencies)) == toset(["app", "other"])
+    error_message = "Each image must get a dependency of the module-owned trusted-build Sensor"
+  }
+
+  assert {
+    condition = alltrue([for key, repository in { app = "^owner/app\\.v2$", other = "^owner/other$" } : jsonencode({
+      for filter in output.trusted_build_sensor_dependencies[key].filters.data : filter.path => filter.value
+      }) == jsonencode({
+      "headers.X-Github-Event.0"  = ["^push$"]
+      "body.repository.full_name" = [repository]
+      "body.ref"                  = ["^refs/heads/main$"]
+    })])
+    error_message = "A trusted build must start only for a push to main of its own repository"
+  }
+
+  assert {
+    condition     = strcontains(output.trusted_build_sensor_dependencies["app"].filters.script, jsonencode(["apps/app/**"])) && output.trusted_build_sensor_dependencies["other"].filters.script == null
+    error_message = "The path script must carry the image paths, and no paths must add no script"
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.trusted_build["app"].yaml_body).spec.serviceAccountName == kubernetes_service_account.build_coordinator[0].metadata[0].name
+    error_message = "The trusted-build template must run as the build coordinator"
+  }
+
+  assert {
+    condition = alltrue([for e in yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].container.env :
+    !strcontains(jsonencode(e), kubernetes_service_account.build_coordinator[0].metadata[0].name)])
+    error_message = "The checks dispatcher must not reference the build coordinator"
+  }
+
+  assert {
+    condition = (
+      yamldecode(kubectl_manifest.trusted_build["app"].yaml_body).spec.templates[0].retryStrategy.retryPolicy == "OnError" &&
+      yamldecode(kubectl_manifest.trusted_build["app"].yaml_body).spec.podMetadata.annotations["karpenter.sh/do-not-disrupt"] == "true" &&
+      can(regex("@sha256:[0-9a-f]{64}$", yamldecode(kubectl_manifest.trusted_build["app"].yaml_body).spec.templates[0].container.image))
+    )
+    error_message = "The trusted build must retry infrastructure errors, resist disruption and run a digest-pinned image"
+  }
+}
+
+run "trusted_build_identity_admission_without_deploys" {
+  command = plan
+
+  variables {
+    trusted_build = {
+      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+      oidc_issuer_url   = "https://oidc.example"
+      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      images = {
+        app   = { repository = "owner/app.v2", context = "apps/app", dockerfile = "apps/app/Dockerfile", platforms = ["linux/arm64"], paths = ["apps/app/**"] }
+        other = { repository = "owner/other", context = ".", dockerfile = "Dockerfile", platforms = ["linux/amd64", "linux/arm64"] }
+      }
+    }
+  }
+
+  assert {
+    condition = jsondecode(one([
+      for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "pairs"
+    ])) == [{ serviceAccount = kubernetes_service_account.build_coordinator[0].metadata[0].name, templatePrefix = "trusted-build-" }]
+    error_message = "The build coordinator must be restricted to trusted-build-<key> WorkflowTemplates even without deploys"
+  }
+
+  assert {
+    condition = length(setsubtract(
+      ["system:serviceaccount:${var.namespace}:${kubernetes_service_account.dispatch.metadata[0].name}", "system:serviceaccount:${var.namespace}:${module.sensor.service_account_name}"],
+      jsondecode(one([for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "checkIdentities"])),
+    )) == 0
+    error_message = "The checks dispatcher and the checks Sensor must not create identity Workflows"
+  }
+
+  assert {
+    condition     = strcontains(yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.validations[0].expression, "!(request.userInfo.username in variables.checkIdentities)")
+    error_message = "The workflow rule must deny identity Workflows to the check identities"
+  }
+
+  assert {
+    condition     = length(kubectl_manifest.identity_input_admission) == 1
+    error_message = "The identity input policy must guard the trusted-build templates without deploys"
+  }
+}
+
+run "rejects_trusted_build_repository_with_ref" {
+  command = plan
+
+  variables {
+    trusted_build = {
+      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+      oidc_issuer_url   = "https://oidc.example"
+      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      images = {
+        app = { repository = "owner/app/refs/heads/release", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] }
+      }
+    }
+  }
+
+  expect_failures = [var.trusted_build]
+}
+
+run "rejects_trusted_build_path_outside_repository" {
+  command = plan
+
+  variables {
+    trusted_build = {
+      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+      oidc_issuer_url   = "https://oidc.example"
+      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      images = {
+        app = { repository = "owner/app", context = "../other", dockerfile = "Dockerfile", platforms = ["linux/arm64"] }
+      }
+    }
+  }
+
+  expect_failures = [var.trusted_build]
+}
+
+run "rejects_trusted_build_unknown_platform" {
+  command = plan
+
+  variables {
+    trusted_build = {
+      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+      oidc_issuer_url   = "https://oidc.example"
+      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      images = {
+        app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm"] }
+      }
+    }
+  }
+
+  expect_failures = [var.trusted_build]
+}
+
+run "rejects_trusted_build_images_without_builder" {
+  command = plan
+
+  variables {
+    trusted_build = {
+      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+      oidc_issuer_url   = "https://oidc.example"
+      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      images            = { app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] } }
     }
   }
 

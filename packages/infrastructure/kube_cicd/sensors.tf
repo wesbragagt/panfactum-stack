@@ -36,9 +36,27 @@ locals {
     key => project.rollout != null ? module.build_deploy[key].name : module.build[key].name
   }
 
+  trusted_build_dependencies = { for key, image in kubectl_manifest.trusted_build : key => {
+    name            = key
+    eventSourceName = local.event_source_name
+    filters = {
+      data = [for filter in [
+        { path = "headers.X-Github-Event.0", value = "push" },
+        { path = "body.repository.full_name", value = var.trusted_build.images[key].repository },
+        { path = "body.ref", value = "refs/heads/main" },
+      ] : { path = filter.path, type = "string", value = ["^${replace(filter.value, local.filter_metachars, "\\$1")}$"] }]
+      script = length(var.trusted_build.images[key].paths) > 0 ? join("\n", [
+        file("${path.module}/is_modified.lua"),
+        "local json = [=[${jsonencode(var.trusted_build.images[key].paths)}]=]",
+        "return is_modified(event.body, json)",
+      ]) : null
+    }
+  } }
+
   webhook_repositories = distinct(concat(
     var.checks.repositories,
     [for repo in values(local.code_repos) : trimprefix(repo, "github.com/")],
+    [for image in values(try(var.trusted_build.images, {})) : image.repository],
   ))
 }
 
@@ -78,6 +96,49 @@ module "push_sensor" {
           dest = "spec.arguments.parameters.${i}.value"
           src  = { dependencyName = "push", dataKey = "body.after" }
         }]
+      }
+    }
+    retryStrategy = { steps = 1 }
+  }]
+
+  depends_on = [module.event_bus]
+}
+
+# NOTE: deploys start only from this module-owned Sensor; the checks dispatcher cannot start a trusted build.
+module "trusted_build_sensor" {
+  source = "../kube_argo_sensor"
+  count  = length(local.trusted_build_dependencies) > 0 ? 1 : 0
+
+  name                     = "trusted-build"
+  namespace                = module.namespace.namespace
+  vpa_enabled              = false
+  controller_nodes_enabled = false
+  rbac_rules               = local.sensor_rbac_rules
+
+  dependencies = values(local.trusted_build_dependencies)
+
+  triggers = [for key, dependency in local.trusted_build_dependencies : {
+    template = {
+      name       = dependency.name
+      conditions = dependency.name
+      argoWorkflow = {
+        operation = "submit"
+        source = {
+          resource = {
+            apiVersion = "argoproj.io/v1alpha1"
+            kind       = "Workflow"
+            metadata   = { name = "${kubectl_manifest.trusted_build[key].name}-", namespace = module.namespace.namespace }
+            spec = {
+              workflowTemplateRef = { name = kubectl_manifest.trusted_build[key].name }
+              arguments           = { parameters = [{ name = "git_sha", value = "" }] }
+            }
+          }
+        }
+        # NOTE: the name derives from the pushed SHA, so a redelivered push cannot start a second build of the same tag.
+        parameters = [
+          { dest = "metadata.name", operation = "append", src = { dependencyName = dependency.name, dataTemplate = "{{ .Input.body.after | trunc 12 }}" } },
+          { dest = "spec.arguments.parameters.0.value", src = { dependencyName = dependency.name, dataKey = "body.after" } },
+        ]
       }
     }
     retryStrategy = { steps = 1 }

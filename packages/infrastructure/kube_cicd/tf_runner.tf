@@ -59,13 +59,17 @@ resource "vault_kubernetes_auth_backend_role" "tf_runner" {
 }
 
 locals {
-  workflow_identity_pairs = [for sa in kubernetes_service_account.tf_runner : { serviceAccount = sa.metadata[0].name, templatePrefix = "tf-apply-" }]
+  workflow_identity_pairs = concat(
+    [for sa in kubernetes_service_account.tf_runner : { serviceAccount = sa.metadata[0].name, templatePrefix = "tf-apply-" }],
+    [for sa in kubernetes_service_account.build_coordinator : { serviceAccount = sa.metadata[0].name, templatePrefix = "trusted-build-" }],
+    [for sa in kubernetes_service_account.slack_approver : { serviceAccount = sa.metadata[0].name, templatePrefix = "slack-approver" }],
+  )
 }
 
 # NOTE: Workflow spec fields accept {{...}} parameters and nested inline templates, so a Workflow scan alone can miss
-# tf-runner. The pod rule is the backstop: only the Argo controller may create a tf-runner pod, for a tf-apply-* Workflow.
+# an identity. The pod rule is the backstop: only the Argo controller may create an identity pod, for a Workflow of its prefix.
 resource "kubectl_manifest" "workflow_identity_admission" {
-  count = length(var.deploys) > 0 ? 1 : 0
+  count = length(local.workflow_identity_pairs) > 0 ? 1 : 0
 
   yaml_body = yamlencode({
     apiVersion = "admissionregistration.k8s.io/v1"
@@ -90,6 +94,14 @@ resource "kubectl_manifest" "workflow_identity_admission" {
           expression = "'system:serviceaccount:${var.argo_controller_service_account.namespace}:${var.argo_controller_service_account.name}'"
         },
         {
+          name = "checkIdentities"
+          expression = jsonencode(concat(
+            [for sa in [kubernetes_service_account.dispatch, kubernetes_service_account.job, kubernetes_service_account.report, kubernetes_service_account.executor, kubernetes_service_account.docker_coordinator, kubernetes_service_account.docker_job] :
+            "system:serviceaccount:${sa.metadata[0].namespace}:${sa.metadata[0].name}"],
+            ["system:serviceaccount:${module.namespace.namespace}:${module.sensor.service_account_name}"],
+          ))
+        },
+        {
           name       = "workflowScopes"
           expression = "request.resource.resource != 'workflows' ? [] : [object.spec, object.spec.?templateDefaults.orValue({})] + object.spec.?templates.orValue([])"
         },
@@ -110,12 +122,13 @@ resource "kubectl_manifest" "workflow_identity_admission" {
               ) || (
                 object.spec.?workflowTemplateRef.?name.orValue('').startsWith(p.templatePrefix) &&
                 !object.spec.?workflowTemplateRef.?clusterScope.orValue(false) &&
-                object.spec.all(k, k in ['workflowTemplateRef', 'arguments', 'shutdown', 'suspend'])
+                object.spec.all(k, k in ['workflowTemplateRef', 'arguments', 'shutdown', 'suspend']) &&
+                !(request.userInfo.username in variables.checkIdentities)
               )
             )
           CEL
-          messageExpression = "'workflow identity rule: ' + variables.pairs.map(p, 'service account ' + p.serviceAccount + ' and Workflow names starting ' + p.templatePrefix + ' are only for a Workflow that references WorkflowTemplate ' + p.templatePrefix + '<key> with arguments and no other spec fields').join('; ')"
-          message           = "workflow identity rule: an identity service account is only for a Workflow that references its WorkflowTemplate with arguments and no other spec fields"
+          messageExpression = "'workflow identity rule: ' + variables.pairs.map(p, 'service account ' + p.serviceAccount + ' and Workflow names starting ' + p.templatePrefix + ' are only for a Workflow that references WorkflowTemplate ' + p.templatePrefix + '<key> with arguments and no other spec fields').join('; ') + '; check identities cannot create or change these Workflows'"
+          message           = "workflow identity rule: an identity service account is only for a Workflow that references its WorkflowTemplate with arguments and no other spec fields, and check identities cannot create or change it"
         },
         {
           expression        = <<-CEL
@@ -139,7 +152,7 @@ resource "kubectl_manifest" "workflow_identity_admission" {
 }
 
 resource "kubectl_manifest" "workflow_identity_admission_binding" {
-  count = length(var.deploys) > 0 ? 1 : 0
+  count = length(local.workflow_identity_pairs) > 0 ? 1 : 0
 
   yaml_body = yamlencode({
     apiVersion = "admissionregistration.k8s.io/v1"
@@ -158,7 +171,7 @@ resource "kubectl_manifest" "workflow_identity_admission_binding" {
 # NOTE: tf-runner pods run code from their WorkflowTemplate and mounted ConfigMaps, and Sensors submit Workflows as
 # their own ServiceAccount, so a writer of any of these could run code as tf-runner.
 resource "kubectl_manifest" "identity_input_admission" {
-  count = length(var.deploys) > 0 ? 1 : 0
+  count = length(local.workflow_identity_pairs) > 0 ? 1 : 0
 
   yaml_body = yamlencode({
     apiVersion = "admissionregistration.k8s.io/v1"
@@ -174,7 +187,7 @@ resource "kubectl_manifest" "identity_input_admission" {
             apiVersions   = ["v1"]
             operations    = ["CREATE", "UPDATE", "DELETE"]
             resources     = ["configmaps"]
-            resourceNames = [kubernetes_config_map.tf_apply_scripts[0].metadata[0].name, kubernetes_config_map.scripts.metadata[0].name]
+            resourceNames = concat(kubernetes_config_map.tf_apply_scripts[*].metadata[0].name, [kubernetes_config_map.scripts.metadata[0].name])
           },
           { apiGroups = [""], apiVersions = ["v1"], operations = ["CREATE", "UPDATE"], resources = ["secrets"] },
         ]
@@ -220,13 +233,13 @@ resource "kubectl_manifest" "identity_input_admission" {
   lifecycle {
     precondition {
       condition     = var.terraform_applier != null
-      error_message = "terraform_applier is required with deploys, otherwise no one could update the tf-apply WorkflowTemplates."
+      error_message = "terraform_applier is required with deploys or trusted_build.builder, otherwise no one could update the identity WorkflowTemplates."
     }
   }
 }
 
 resource "kubectl_manifest" "identity_input_admission_binding" {
-  count = length(var.deploys) > 0 ? 1 : 0
+  count = length(local.workflow_identity_pairs) > 0 ? 1 : 0
 
   yaml_body = yamlencode({
     apiVersion = "admissionregistration.k8s.io/v1"

@@ -53,7 +53,7 @@ function report(args, extraEnv = {}) {
     encoding: "utf8",
     env: {
       ...process.env, REPORT_URL: new URL("../scripts/report.mjs", import.meta.url).href,
-      REPORT_ARGS: JSON.stringify(args), IMAGE_JOB: "failed", WORKFLOW_NAME: "wf", NAMESPACE: "cicd",
+      REPORT_ARGS: JSON.stringify(args), DEFERRED_CHECKS: "true", WORKFLOW_NAME: "wf", NAMESPACE: "cicd",
       DETAILS_URL: "https://argo.example/workflows/cicd/wf", GITHUB_REPOSITORY: "owner/repo", GITHUB_SHA: "a".repeat(40),
       CHECK_RUNS: JSON.stringify({ ok: 1, failed: 2, error: 3, cancelled: 4, omitted: 5, skipped: 6, absent: 7, complete: 8, running: 9 }),
       ...extraEnv,
@@ -94,13 +94,6 @@ test("running hook updates the same check before completing it", () => {
 test("a late running hook skips the running update for a finished job", () => {
   assert.deepEqual(report(["running", "ok"]).map(([, body]) => body.status), ["completed"]);
   assert.deepEqual(report(["running", "complete"]), []);
-});
-
-test("a skipped deploy job reports why it was skipped", () => {
-  const results = Object.fromEntries(report(["finish", "Succeeded"], { SKIPPED_JOBS: JSON.stringify({ skipped: "Deploys run only from main." }) }));
-  assert.equal(results[6].conclusion, "skipped");
-  assert.match(results[6].output.summary, /Deploys run only from main\./);
-  assert.doesNotMatch(results[5].output.summary, /Deploys run only from main/);
 });
 
 test("a running hook on a retried job waits through an errored attempt and reports the final attempt", () => {

@@ -197,8 +197,6 @@ resource "kubectl_manifest" "dispatch_template" {
               EXECUTOR_POD_SPEC_PATCH    = local.executor_pod_spec_patch
               DOCKER_NAMESPACE           = kubernetes_role_binding.docker_coordinator.metadata[0].namespace
               DOCKER_COORDINATOR_ACCOUNT = kubernetes_service_account.docker_coordinator.metadata[0].name
-              BUILD_CONFIG               = jsonencode(try(local.build_dispatch[0], null))
-              BUILD_COORDINATOR_ACCOUNT  = try(kubernetes_service_account.build_coordinator[0].metadata[0].name, "")
               DOCKER_CLI_IMAGE           = local.docker_cli_image
               DOCKER_DAEMON_IMAGE        = local.docker_daemon_image
               DISPATCH_ATTEMPT           = "{{retries}}"

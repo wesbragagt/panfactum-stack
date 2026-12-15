@@ -1,3 +1,4 @@
+import { checkOutput } from "./check-output.mjs";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, createReadStream, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,11 +9,12 @@ import { resolveBuildPaths } from "./workflow-contract.mjs";
 import { buildKubeconfig } from "./build-kubeconfig.mjs";
 
 const env = process.env;
-const build = JSON.parse(env.BUILD_REQUEST);
+const build = { ...JSON.parse(env.BUILD_REQUEST), sha: env.GIT_SHA, tag: env.GIT_SHA };
 const config = JSON.parse(env.BUILD_CONFIG);
 const scratch = mkdtempSync(join(tmpdir(), "build-"));
 const pods = [];
 let child;
+let checkRun;
 
 function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -59,7 +61,7 @@ async function start(kind, { account, token }) {
         // which skopeo requires. The policy accepts any image because the pod only copies the archive it built itself.
         command: ["sh", "-ec", `mkdir -p -m 1777 /tmp /var/tmp /etc/containers && printf '%s' '{"default":[{"type":"insecureAcceptAnything"}]}' > /etc/containers/policy.json && touch /tmp/ready && exec sleep 2700`],
         env: [
-          value("PATH", config.path),
+          value("PATH", env.PATH),
           value("HOME", "/tmp"),
           value("TMPDIR", "/tmp"),
           value("AWS_EC2_METADATA_DISABLED", "true"),
@@ -97,6 +99,8 @@ async function checkout() {
     await run("sh", ["/scripts/on-main.sh", `https://github.com/${build.repo}.git`, build.sha], {
       env: { PATH: env.PATH, HOME: scratch, GIT_PASSWORD: token },
     });
+    checkRun = await report("POST", { status: "in_progress", output: checkOutput(`${build.name} publishing`, env.DETAILS_URL, `Publishing \`${build.repository}:${build.tag}\`.`) })
+      .catch((error) => console.error(`Creating the check run failed: ${error.message}`));
     await git(["init", "--quiet"]);
     await git(["-c", "credential.helper=", "-c", 'credential.helper=!f() { printf "username=x-access-token\\npassword=%s\\n" "$CHECKOUT_TOKEN"; }; f',
       "fetch", "--quiet", "--depth=1", "--no-tags", `https://github.com/${build.repo}.git`, build.sha], {
@@ -111,6 +115,22 @@ async function checkout() {
   resolveBuildPaths(path, build);
   await git(["archive", "--format=tar", `--output=${join(scratch, "source.tar")}`, build.sha]);
   console.log(`Verified source ${build.repo}@${build.sha}`);
+}
+
+// NOTE: the check run on the pushed commit is the only GitHub view of a trusted build; each call mints its own token
+// because a build can outlive the one-hour installation token.
+async function report(method, body) {
+  const token = await repoToken(build.repo, { checks: "write" });
+  return request(`/repos/${build.repo}/check-runs${method === "PATCH" ? "/" + checkRun.id : ""}`, {
+    token, method, body: { name: `trusted-build / ${build.name}`, head_sha: build.sha, details_url: env.DETAILS_URL, ...body },
+  });
+}
+
+async function finish(conclusion, message) {
+  if (!checkRun) return;
+  const title = `${build.name} ${{ success: "published", failure: "failed", cancelled: "cancelled" }[conclusion]}`;
+  await report("PATCH", { status: "completed", conclusion, output: checkOutput(title, env.DETAILS_URL, message, undefined, conclusion) })
+    .catch((error) => console.error(`Reporting the check run failed: ${error.message}`));
 }
 
 async function transfer(pod, command, file, direction) {
@@ -143,9 +163,10 @@ function cleanup() {
   rmSync(scratch, { recursive: true, force: true });
 }
 
-for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => {
+for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, async () => {
   child?.kill(signal);
   cleanup();
+  await finish("cancelled", `Stopped by ${signal}.`);
   process.exit(1);
 });
 
@@ -170,6 +191,10 @@ try {
   await kube(["exec", publisher, "--", "sh", "-ec",
     'exec sh /scripts/reconcile-image.sh "$@" < /tmp/input.oci', "--",
     build.repository, build.tag, build.platforms.join(","), config.role]);
+  await finish("success", `Published \`${build.repository}:${build.tag}\`.`);
+} catch (error) {
+  await finish("failure", String(error.message).slice(0, 1000).split(/\r?\n/).map((line) => "    " + line).join("\n"));
+  throw error;
 } finally {
   cleanup();
 }

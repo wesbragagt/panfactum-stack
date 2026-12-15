@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { repoToken, request } from "./github.mjs";
 import { parse } from "./yaml.mjs";
-import { createBuildRequest, createsImage, DEPLOY_SKIP_REASON, isCommitSha, isDeployEvent, matchesWorkflow, validateWorkflow } from "./workflow-contract.mjs";
+import { isCommitSha, matchesWorkflow, validateWorkflow } from "./workflow-contract.mjs";
 
 const env = process.env;
 const repo = env.REPO;
@@ -23,7 +23,6 @@ try {
   const suiteRetry = event.name === "check_suite";
   let onlyFile;
   const retries = [];
-  let rerun;
   if (event.name === "check_run") {
     // NOTE: a re-run restarts the whole workflow file that created the check run, with its original event.
     const run = await gh(`/repos/${repo}/check-runs/${env.CHECK_RUN_ID}`);
@@ -31,7 +30,6 @@ try {
       console.log("Check run belongs to another GitHub App; ignoring");
       process.exit(0);
     }
-    rerun = run;
     const origin = JSON.parse(run.external_id || "{}");
     if (!origin.file) {
       console.log("Check run was not created by the dispatcher; ignoring");
@@ -69,8 +67,7 @@ try {
         if (before && !isCommitSha(before)) continue;
         const original = { name, ref, baseRef, before, pr: pr ? String(pr) : undefined, sha: suite.head_sha };
         const key = JSON.stringify([origin.file, original]);
-        if (!groups.has(key)) groups.set(key, { event: original, file: origin.file, key, runs: [] });
-        groups.get(key).runs.push({ ...run, publication: origin.publication });
+        if (!groups.has(key)) groups.set(key, { event: original, file: origin.file, key });
       }
       if (runs.length < 100) break;
     }
@@ -114,7 +111,7 @@ try {
 
   const checkRun = (body) => gh(`/repos/${repo}/check-runs`, { method: "POST", body: { head_sha: event.sha, ...body } });
 
-  function render(doc, file, name, checkRuns, build, origin, deferred = Boolean(build), skipped) {
+  function render(doc, file, name, checkRuns, origin, deferred) {
     const appEnv = ["app_id", "installation_id", "private_key"].map((key) => ({
       name: { app_id: "GITHUB_APP_ID", installation_id: "GITHUB_INSTALLATION_ID", private_key: "GITHUB_APP_PRIVATE_KEY" }[key],
       valueFrom: { secretKeyRef: { name: "github-app", key } },
@@ -138,12 +135,9 @@ try {
           { name: "GITHUB_REPOSITORY", value: repo },
           { name: "GITHUB_SHA", value: event.sha },
           { name: "DETAILS_URL", value: `${env.ARGO_URL}/workflows/${env.NAMESPACE}/${name}` },
-          { name: "IMAGE_RESULT_JOB", value: build?.job ?? "" },
-          { name: "IMAGE_REFERENCE", value: build ? `${build.repository}:${build.tag}` : "" },
           { name: "DEFERRED_CHECKS", value: deferred ? "true" : "" },
           { name: "CHECK_RUNS", value: deferred ? "" : JSON.stringify(checkRuns) },
           { name: "JOB_RETRY_LIMIT", value: String(jobRetryLimit) },
-          { name: "SKIPPED_JOBS", value: skipped ? JSON.stringify({ [skipped]: DEPLOY_SKIP_REASON }) : "" },
           { name: "WORKFLOW_NAME", value: "{{workflow.name}}" },
           { name: "NAMESPACE", value: env.NAMESPACE },
           { name: "NODE_EXTRA_CA_CERTS", value: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt" },
@@ -211,25 +205,6 @@ try {
         resources: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "128Mi" } },
       },
     });
-    const buildStep = () => ({
-      serviceAccountName: env.BUILD_COORDINATOR_ACCOUNT,
-      automountServiceAccountToken: true,
-      container: {
-        image: JSON.parse(env.BUILD_CONFIG).image,
-        // NOTE: the devShell image has no /tmp, which build-job.mjs and git use. Its Node.js exists only in a Nix store
-        // path whose hash differs per CPU architecture, and this step runs on whichever architecture the workflow selects.
-        command: ["sh", "-ec", 'mkdir -p -m 1777 /tmp && for node in /nix/store/*-nodejs-22.22.0/bin/node; do exec "$node" /scripts/build-job.mjs; done'],
-        env: [
-          { name: "PATH", value: JSON.parse(env.BUILD_CONFIG).path },
-          ...appEnv,
-          { name: "BUILD_REQUEST", value: JSON.stringify(build) },
-          { name: "BUILD_CONFIG", value: env.BUILD_CONFIG },
-          { name: "WORKFLOW_NAME", value: "{{workflow.name}}" },
-        ],
-        volumeMounts: [{ name: "scripts", mountPath: "/scripts" }],
-        resources: { requests: { cpu: "100m", memory: "256Mi" }, limits: { memory: "512Mi" } },
-      },
-    });
     return {
       apiVersion: "argoproj.io/v1alpha1",
       kind: "Workflow",
@@ -237,7 +212,7 @@ try {
         name,
         namespace: env.NAMESPACE,
         labels: { "cicd.homelab/repo": repo.replace("/", "."), "cicd.homelab/sha": event.sha, "cicd.homelab/event": event.name },
-        annotations: { "cicd.homelab/file": file, ...(build ? { "cicd.homelab/publication": build.id } : {}) },
+        annotations: { "cicd.homelab/file": file },
       },
       spec: {
         entrypoint: "main",
@@ -264,7 +239,6 @@ try {
                 ...jobs.map(([job, spec]) => ({
                 name: job,
                 template: `job-${job}`,
-                ...(job === skipped ? { when: "false" } : {}),
                 ...(deferred || spec.needs?.length ? {
                   depends: [...(deferred ? [registration] : []), ...(spec.needs ?? [])].map((n) => `${n}.Succeeded`).join(" && "),
                 } : {}),
@@ -277,12 +251,11 @@ try {
           },
           ...(deferred ? [registerChecks()] : []),
           ...jobs.flatMap(([job, spec]) => {
-            const input = spec.build ? null : jobInput(spec);
+            const input = jobInput(spec);
             return [{
               name: `job-${job}`,
-              ...(job !== skipped && !spec.docker ? { retryStrategy: { limit: jobRetryLimit, retryPolicy: "OnError" } } : {}),
-              // NOTE: a skipped deploy job never runs, but Argo still needs a template for its DAG task.
-              ...(job === skipped ? { container: { image: env.NODE_IMAGE, command: ["true"] } } : spec.build ? buildStep() : spec.docker ? dockerStep(job, input) : {
+              ...(!spec.docker ? { retryStrategy: { limit: jobRetryLimit, retryPolicy: "OnError" } } : {}),
+              ...(spec.docker ? dockerStep(job, input) : {
                 metadata: { labels: { "cicd.homelab/isolated-job": "true" } },
                 nodeSelector: { "kubernetes.io/arch": "amd64", "karpenter.sh/nodepool": "kata-cicd" },
                 tolerations: [{ key: "workflow", operator: "Equal", value: "true", effect: "NoSchedule" }],
@@ -337,7 +310,6 @@ try {
     console.log(`${event.name} ${repo}@${event.sha}: ${files.length} workflow file(s)`);
     const invalid = [];
     const matched = [];
-    const config = JSON.parse(env.BUILD_CONFIG || "null");
     for (const { path, text } of files) {
       let doc;
       try {
@@ -355,58 +327,17 @@ try {
         console.log(`${path}: no match`);
         continue;
       }
-      let build;
-      let skipped;
-      if (createsImage(doc) && !isDeployEvent(event)) {
-        skipped = Object.keys(doc.jobs).find((job) => doc.jobs[job].build);
-      } else if (createsImage(doc)) {
-        if (env.FILES_OVERRIDE || !config) {
-          invalid.push(`${path}: image publication is unavailable for this dispatch`);
-          continue;
-        }
-        if (rerun || suiteRetry) {
-          if ((suiteRetry && env.SENDER_TYPE !== "User") || (!suiteRetry && (!JSON.parse(rerun.external_id || "{}").publication || rerun.status !== "completed" ||
-              !["failure", "cancelled", "timed_out"].includes(rerun.conclusion))) ||
-              !/^[a-zA-Z0-9-]+$/.test(env.SENDER)) continue;
-          let permission;
-          try {
-            const response = await request(`/repos/${repo}/collaborators/${env.SENDER}/permission`, { token, raw: true });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            ({ permission } = await response.json());
-            if (!["admin", "write", "read", "none"].includes(permission)) throw new Error("unexpected permission response");
-          } catch (error) {
-            throw new Error(`Rerun permission lookup failed for ${repo}: ${error.message}`);
-          }
-          if (!["admin", "write"].includes(permission)) continue;
-        }
-        const [job, spec] = Object.entries(doc.jobs).find(([, value]) => value.build);
-        try {
-          build = createBuildRequest({ repo, event, file: path, job, build: spec.build, projects: config.projects, accountId: config.account });
-        } catch (error) {
-          invalid.push(`${path}: ${error.message}`);
-          continue;
-        }
-        if (suiteRetry && !retryGroup.runs.some((run) => run.publication === build?.id &&
-            run.status === "completed" && ["success", "failure", "cancelled", "timed_out"].includes(run.conclusion))) continue;
-        if (!build || (rerun && JSON.parse(rerun.external_id).publication !== build.id)) continue;
-      }
-      matched.push({ doc, path, build, skipped });
+      matched.push({ doc, path });
     }
 
-    for (const { doc, path, build, skipped } of matched) {
-      if (build && matched.filter((entry) => entry.build?.id === build.id).length > 1) {
-        invalid.push(`${path}: multiple workflows target the same immutable image tag`);
-        continue;
-      }
-      const attempt = suiteRetry ? JSON.stringify([env.DELIVERY.toLowerCase(), retryGroup.key]) : rerun?.id;
-      const retry = attempt ? createHash("sha256").update(String(attempt)).digest("hex").slice(0, 12) : "";
-      const deferred = Boolean(build) || suiteRetry;
+    for (const { doc, path } of matched) {
+      const deferred = suiteRetry;
       // NOTE: manual runs and files_override carry no delivery ID, so they stay random and always run.
-      const delivered = !build && !suiteRetry && Boolean(env.DELIVERY);
-      const suffix = delivered
-        ? createHash("sha256").update(env.DELIVERY.toLowerCase() + path).digest("hex").slice(0, 12)
-        : retry && suiteRetry ? retry : randomBytes(3).toString("hex");
-      const name = build ? build.id + (retry ? "-" + retry : "") : `${doc.name}-${event.sha.slice(0, 7)}-${suffix}`;
+      const delivered = !suiteRetry && Boolean(env.DELIVERY);
+      const suffix = suiteRetry
+        ? createHash("sha256").update(JSON.stringify([env.DELIVERY.toLowerCase(), retryGroup.key])).digest("hex").slice(0, 12)
+        : delivered ? createHash("sha256").update(env.DELIVERY.toLowerCase() + path).digest("hex").slice(0, 12) : randomBytes(3).toString("hex");
+      const name = `${doc.name}-${event.sha.slice(0, 7)}-${suffix}`;
       if (deferred || delivered) {
         const existing = await workflowRequest(name);
         if (existing.ok) {
@@ -416,7 +347,7 @@ try {
         if (existing.status !== 404) throw new Error(`Workflow lookup failed: HTTP ${existing.status}`);
       }
       const checkRuns = {};
-      const origin = JSON.stringify({ file: path, publication: build?.id, event: { name: event.name, ref: event.ref, baseRef: event.baseRef, before: event.before, pr: event.pr } });
+      const origin = JSON.stringify({ file: path, event: { name: event.name, ref: event.ref, baseRef: event.baseRef, before: event.before, pr: event.pr } });
       const detailsUrl = `${env.ARGO_URL}/workflows/${env.NAMESPACE}/${name}`;
       for (const job of deferred ? [] : Object.keys(doc.jobs)) {
         const run = await checkRun({
@@ -429,7 +360,7 @@ try {
         checkRuns[job] = run.id;
       }
       try {
-        const response = await workflowRequest(null, render(doc, path, name, checkRuns, build, origin, deferred, skipped));
+        const response = await workflowRequest(null, render(doc, path, name, checkRuns, origin, deferred));
         if (response.status === 409 && (deferred || delivered)) {
           console.log(`${path}: already dispatched as ${name}`);
           continue;

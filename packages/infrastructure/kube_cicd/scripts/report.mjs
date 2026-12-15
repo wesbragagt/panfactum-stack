@@ -92,7 +92,7 @@ function jobNode(status, job) {
 
 const status = await workflowStatus();
 const output = status.outputs?.parameters?.find(({ name }) => name === "check-runs");
-const checkRuns = JSON.parse((process.env.DEFERRED_CHECKS || process.env.IMAGE_JOB) ? output?.value || "{}" : process.env.CHECK_RUNS || "{}");
+const checkRuns = JSON.parse(process.env.DEFERRED_CHECKS ? output?.value || "{}" : process.env.CHECK_RUNS || "{}");
 const jobs = mode === "finish" ? Object.entries(checkRuns) : [[args[0], checkRuns[args[0]]]];
 
 for (const [job, id] of jobs) {
@@ -125,13 +125,8 @@ for (const [job, id] of jobs) {
   const title = `${job} ${result}`;
   const lines = [`Commit \`${process.env.GITHUB_SHA.slice(0, 7)}\`.`];
   const exitCode = node?.message?.match(/^main: Error \(exit code (\d+)\)$/);
-  const skippedReason = JSON.parse(process.env.SKIPPED_JOBS || "{}")[job];
-  if (conclusion === "skipped" && skippedReason) lines.push(skippedReason);
-  else if (exitCode) lines.push(`Job container exited with code \`${exitCode[1]}\`.`);
+  if (exitCode) lines.push(`Job container exited with code \`${exitCode[1]}\`.`);
   else if (node?.message) lines.push(node.message.slice(0, 3000).split(/\r?\n/).map(line => "    " + line).join("\n"));
-  if (conclusion === "success" && job === process.env.IMAGE_RESULT_JOB && process.env.IMAGE_REFERENCE) {
-    lines.push(`Published \`${process.env.IMAGE_REFERENCE}\`.`);
-  }
   const log = conclusion === "skipped" ? undefined :
     await jobLog(job).catch((error) => `Could not read the job log: ${error.message}`);
   await complete(id, conclusion, checkOutput(title, process.env.DETAILS_URL, lines.join("\n\n"), log, conclusion));
