@@ -41,7 +41,7 @@ async function start(kind, { account, token }) {
   const pod = {
     apiVersion: "v1",
     kind: "Pod",
-    metadata: { name, annotations: { "linkerd.io/inject": "disabled" } },
+    metadata: { name, annotations: { "linkerd.io/inject": "disabled", "karpenter.sh/do-not-disrupt": "true" } },
     spec: {
       serviceAccountName: account,
       automountServiceAccountToken: token,
@@ -75,6 +75,8 @@ async function start(kind, { account, token }) {
   };
   const input = join(scratch, `${kind}.json`);
   writeFileSync(input, JSON.stringify(pod));
+  // NOTE: a retried coordinator reuses these deterministic names, so a pod left by the evicted attempt must go first.
+  await kube(["delete", "pod", name, "--ignore-not-found", "--wait=true", "--timeout=120s"]);
   await kube(["create", "-f", input]);
   pods.push(name);
   try {
@@ -151,7 +153,9 @@ try {
   await checkout();
   const builder = await start("builder", { account: config.client, token: true });
   await upload(builder, join(scratch, "source.tar"), "/tmp/source.tar");
-  await kube(["exec", builder, "--", "node", "/scripts/build-source.mjs", JSON.stringify(build)]);
+  // NOTE: Node.js exists only in the devShell's Nix store, at a hash that changes with the image digest.
+  await kube(["exec", builder, "--", "sh", "-ec", 'for node in /nix/store/*-nodejs-22.22.0/bin/node; do exec "$node" "$@"; done', "--",
+    "/scripts/build-source.mjs", JSON.stringify(build)]);
   const archive = join(scratch, "image.oci");
   const checksum = join(scratch, "image.sha256");
   await transfer(builder, ["sha256sum", "/tmp/image.oci"], checksum, "out");

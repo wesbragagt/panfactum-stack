@@ -8,6 +8,7 @@ import { createBuildRequest, createsImage, DEPLOY_SKIP_REASON, isCommitSha, isDe
 const env = process.env;
 const repo = env.REPO;
 const token = await repoToken(repo, { contents: "read", checks: "write", pull_requests: "read" });
+const jobRetryLimit = 1;
 const gh = (path, options = {}) => request(path, { token, ...options });
 
 try {
@@ -141,6 +142,7 @@ try {
           { name: "IMAGE_REFERENCE", value: build ? `${build.repository}:${build.tag}` : "" },
           { name: "DEFERRED_CHECKS", value: deferred ? "true" : "" },
           { name: "CHECK_RUNS", value: deferred ? "" : JSON.stringify(checkRuns) },
+          { name: "JOB_RETRY_LIMIT", value: String(jobRetryLimit) },
           { name: "SKIPPED_JOBS", value: skipped ? JSON.stringify({ [skipped]: DEPLOY_SKIP_REASON }) : "" },
           { name: "WORKFLOW_NAME", value: "{{workflow.name}}" },
           { name: "NAMESPACE", value: env.NAMESPACE },
@@ -245,7 +247,7 @@ try {
         executor: { serviceAccountName: env.EXECUTOR_SERVICE_ACCOUNT },
         activeDeadlineSeconds: 3600,
         ttlStrategy: { secondsAfterCompletion: 7 * 24 * 3600 },
-        podMetadata: { annotations: { "linkerd.io/inject": "disabled" } },
+        podMetadata: { annotations: { "linkerd.io/inject": "disabled", "karpenter.sh/do-not-disrupt": "true" } },
         podSpecPatch: env.EXECUTOR_POD_SPEC_PATCH,
         nodeSelector: { "kubernetes.io/arch": "arm64" },
         tolerations: ["spot", "arm64", "burstable"].map((key) => ({ key, operator: "Exists", effect: "NoSchedule" })),
@@ -278,6 +280,7 @@ try {
             const input = spec.build ? null : jobInput(spec);
             return [{
               name: `job-${job}`,
+              ...(job !== skipped && !spec.docker ? { retryStrategy: { limit: jobRetryLimit, retryPolicy: "OnError" } } : {}),
               // NOTE: a skipped deploy job never runs, but Argo still needs a template for its DAG task.
               ...(job === skipped ? { container: { image: env.NODE_IMAGE, command: ["true"] } } : spec.build ? buildStep() : spec.docker ? dockerStep(job, input) : {
                 metadata: { labels: { "cicd.homelab/isolated-job": "true" } },

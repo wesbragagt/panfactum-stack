@@ -266,6 +266,21 @@ test("invalid workflow reports use the failed check icon", () => {
   assert.equal(check.output.title, "❌ Invalid workflow file");
 });
 
+test("job pods are never consolidated and ordinary and build steps retry only on infrastructure errors", () => {
+  for (const scenario of ["push", "pr", "pr-docker"]) {
+    const workflow = JSON.parse(dispatch(scenario).split("\n").find((line) => line.startsWith("WORKFLOW ")).slice(9));
+    assert.equal(workflow.spec.podMetadata.annotations["karpenter.sh/do-not-disrupt"], "true", scenario);
+    const jobs = workflow.spec.templates.filter(({ name }) => name.startsWith("job-"));
+    assert.ok(jobs.length, scenario);
+    for (const job of jobs.filter(({ container }) => container.command?.[0] !== "true" && container.command?.[1] !== "/scripts/docker-job.mjs")) {
+      assert.deepEqual(job.retryStrategy, { limit: 1, retryPolicy: "OnError" }, `${scenario}: ${job.name}`);
+    }
+    for (const job of jobs.filter(({ container }) => container.command?.[1] === "/scripts/docker-job.mjs")) {
+      assert.equal(job.retryStrategy, undefined, `${scenario}: ${job.name}`);
+    }
+  }
+});
+
 test("every template container dispatch creates is digest-pinned and installs nothing at run time", () => {
   const callerImages = new Set(["alpine", "docker:28-cli"]);
   for (const scenario of ["push", "pr", "pr-docker"]) {

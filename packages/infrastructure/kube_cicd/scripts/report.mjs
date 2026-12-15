@@ -28,7 +28,11 @@ async function kube(path) {
 async function jobPod(job) {
   const { WORKFLOW_NAME: workflow, NAMESPACE: namespace } = process.env;
   const pods = await (await kube(`/api/v1/namespaces/${namespace}/pods?labelSelector=workflows.argoproj.io/workflow%3D${workflow}`)).json();
-  return pods.items.find((p) => p.metadata.annotations?.["workflows.argoproj.io/node-name"] === `${workflow}.${job}`);
+  const prefix = `${workflow}.${job}`;
+  // A retried job runs as `<job>(0)`, `<job>(1)`; report the latest attempt.
+  return pods.items
+    .filter((p) => { const node = p.metadata.annotations?.["workflows.argoproj.io/node-name"]; return node === prefix || node?.startsWith(`${prefix}(`); })
+    .sort((a, b) => (a.metadata.creationTimestamp ?? "").localeCompare(b.metadata.creationTimestamp ?? "")).pop();
 }
 
 async function jobLog(job) {
@@ -73,7 +77,17 @@ function jobNode(status, job) {
   if (status.offloadNodeStatusVersion && !status.nodes && !status.compressedNodes) {
     throw new Error("Workflow node status is offloaded and unavailable from Kubernetes");
   }
-  return Object.values(nodes).find(({ name }) => name === `${workflow}.${job}`);
+  const found = Object.values(nodes).find(({ name }) => name === `${workflow}.${job}`);
+  if (found?.type !== "Retry") return found;
+  // NOTE: Argo keeps a Retry node Running until its hook pods finish, and this hook is one of them, so the hook reports
+  // from the latest attempt. A pending attempt, or an errored one with retries left, counts as Running.
+  const prefix = `${workflow}.${job}(`;
+  const attempts = Object.values(nodes).filter(({ name }) => name.startsWith(prefix))
+    .sort((a, b) => Number.parseInt(a.name.slice(prefix.length)) - Number.parseInt(b.name.slice(prefix.length)));
+  const last = attempts.at(-1);
+  if (!last) return found;
+  const retrying = last.phase === "Error" && attempts.length <= Number(process.env.JOB_RETRY_LIMIT ?? 0);
+  return retrying || ["Pending", "Running"].includes(last.phase) ? { ...last, phase: "Running" } : last;
 }
 
 const status = await workflowStatus();

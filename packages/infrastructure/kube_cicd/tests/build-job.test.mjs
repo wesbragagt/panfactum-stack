@@ -19,7 +19,8 @@ function publish(t, guardExit) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   };
-  stub("kubectl", `echo kubectl "$@" >> ${log}`);
+  stub("kubectl", `echo kubectl "$@" >> ${log}
+for a in "$@"; do [ "$prev" = "-f" ] && cat "$a" >> ${log}.pods; prev=$a; done`);
   stub("git", `echo git "$@" >> ${log}
 for a in "$@"; do
   case "$a" in
@@ -43,7 +44,7 @@ done`);
     },
   });
   const calls = readFileSync(log, { encoding: "utf8", flag: "a+" }).split("\n").filter(Boolean);
-  return { result, calls };
+  return { result, calls, pods: readFileSync(`${log}.pods`, { encoding: "utf8", flag: "a+" }) };
 }
 
 test("the trusted publisher runs the main guard with the repository and SHA before any builder pod", (t) => {
@@ -58,4 +59,14 @@ test("the trusted publisher stops at a failing main guard before fetching source
   const { result, calls } = publish(t, 1);
   assert.notEqual(result.status, 0);
   assert.deepEqual(calls, [`on-main https://github.com/o/r.git ${sha}`]);
+});
+
+test("builder and publisher pods are never consolidated, replace a stale pod from an evicted coordinator, and find Node in the store", (t) => {
+  const { calls, pods } = publish(t, 0);
+  const podSpecs = pods.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  assert.deepEqual(podSpecs.map(({ metadata }) => metadata.annotations["karpenter.sh/do-not-disrupt"]), ["true"]);
+  const create = calls.findIndex((call) => / create -f /.test(call));
+  assert.match(calls[create - 1], /delete pod image-[0-9a-f]{32}-builder --ignore-not-found --wait=true/);
+  assert.ok(calls.some((call) => call.includes("/nix/store/*-nodejs-22.22.0/bin/node")));
+  assert.ok(!calls.some((call) => / exec .* -- node /.test(call)));
 });
