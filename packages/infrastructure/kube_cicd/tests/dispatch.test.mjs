@@ -13,6 +13,20 @@ const source = {
     lint: { needs: ["test"], image: "alpine", steps: [{ run: "true" }] },
   },
 };
+const expression = "{{=sprig.repeat('a',3)}}";
+const taggedSource = {
+  name: "app",
+  on: { push: {} },
+  jobs: {
+    test: {
+      image: `alpine${expression}`,
+      env: { TOKEN: "{{workflow.name}}" },
+      resources: { cpu: expression, memory: "{{workflow.name}}" },
+      steps: [{ name: "{{workflow.name}}", run: "echo '{{workflow.name}}'" }],
+    },
+    lint: { needs: ["{{workflow.name}}"], image: "alpine", steps: [{ run: "true" }] },
+  },
+};
 const build = { context: "apps", dockerfile: "apps/Dockerfile", platforms: ["linux/arm64"] };
 const pinned = (name) => `registry.example/${name}@sha256:${"c".repeat(64)}`;
 
@@ -30,6 +44,7 @@ async function mock() {
   globalThis.fetch = async (url, options) => {
     const path = new URL(url).pathname;
     if (path.endsWith("/access_tokens")) return Response.json({ token: "fake-installation-token" });
+    if (path.endsWith("/check-runs/456")) return Response.json({});
     if (path.endsWith("/check-runs/123")) return Response.json({
       id: 123, app: { id: 1 }, status: "completed", conclusion: "failure", head_sha: sha,
       external_id: JSON.stringify({ file, event: { name: "push", ref: "refs/heads/main" } }),
@@ -75,13 +90,13 @@ function dispatch(scenario) {
     encoding: "utf8",
     env: {
       ...process.env,
-      SCENARIO: scenario, SOURCE: JSON.stringify(scenario.startsWith("fail") ? { name: "pr-tests", on: { pull_request: { paths: ["x/**"] } }, jobs: { test: source.jobs.test } } : scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
+      SCENARIO: scenario, SOURCE: JSON.stringify(scenario === "push-tagged" ? taggedSource : scenario.startsWith("fail") ? { name: "pr-tests", on: { pull_request: { paths: ["x/**"] } }, jobs: { test: source.jobs.test } } : scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: { image: "docker:28-cli", docker: true, steps: [{ run: "true" }] } },
       } : scenario.endsWith("build") ? { ...source, jobs: { ...source.jobs, publish: { needs: ["test"], build } } } : ["pr", "pr-second", "pr-nodelivery", "pr-duplicate", "pr-race", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: source.jobs.test },
       } : source), HEAD_SHA: sha,
       DISPATCH_URL: new URL("../scripts/dispatch.mjs", import.meta.url).href,
-      REPO: "owner/repo", REF: ref,
+      REPO: "owner/repo", REF: scenario === "push-tagref" ? "refs/heads/a{{=sprig.repeat('a',3)}}" : ref,
       EVENT: scenario.startsWith("suite") ? "check_suite" : scenario.startsWith("pr") || scenario.startsWith("fail") ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
       PR_NUMBER: "7", ACTION: "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
       DELIVERY: ["pr-nodelivery", "fail-nodelivery"].includes(scenario) ? "" : scenario === "fail-baddelivery" ? "' + '" : ["suite-second", "pr-second"].includes(scenario) ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
@@ -93,7 +108,7 @@ function dispatch(scenario) {
       REPORT_SERVICE_ACCOUNT: "report", DOCKER_COORDINATOR_ACCOUNT: "docker-coordinator", DOCKER_NAMESPACE: "docker",
     },
   });
-  if (scenario.startsWith("fail")) {
+  if (scenario.startsWith("fail") || scenario === "push-tagref") {
     assert.equal(result.status, scenario.endsWith("delivery") ? 64 : 1);
     return result.stdout;
   }
@@ -267,4 +282,27 @@ test("scripts install nothing at run time", () => {
   for (const file of readdirSync(dir).filter((name) => name !== "vendor-yaml.sh" && name !== "yaml.mjs")) {
     assert.doesNotMatch(readFileSync(new URL(file, dir), "utf8"), /\b(npm (i|install)|npx|pnpm|yarn (add|install)|pip3? install|apk add|apt(-get)? install)\b/, file);
   }
+});
+
+test("template tags in any copied field fail validation and start nothing", () => {
+  const output = dispatch("push-tagged");
+  assert.doesNotMatch(output, /^WORKFLOW /m);
+  const checks = checksOf(output);
+  assert.deepEqual(checks.map(({ name, conclusion }) => [name, conclusion]), [["argo / config", "failure"]]);
+  for (const field of [
+    "jobs.test.image", "jobs.test.env.TOKEN", "jobs.test.resources.cpu", "jobs.test.resources.memory",
+    "jobs.test.steps[0].name", "jobs.test.steps[0].run", "jobs.lint.needs[0]",
+  ]) assert.match(checks[0].output.summary, new RegExp(`${field.replace(/[.[\]]/g, "\\$&")}: must not contain`), field);
+});
+
+test("a template tag from the event reaches no Workflow and posts a dispatch failure", () => {
+  const output = dispatch("push-tagref");
+  assert.doesNotMatch(output, /^WORKFLOW /m);
+  const failure = checksOf(output).find(({ name }) => name === "argo / dispatch");
+  assert.match(failure.output.summary, /spec\.templates\[\d+\]\..*contains "\{\{"/);
+});
+
+test("every Workflow dispatch renders carries only the two Argo placeholders", () => {
+  const rendered = JSON.stringify(workflowOf(dispatch("push")));
+  assert.deepEqual([...new Set(rendered.match(/\{\{[^}]*\}\}/g))].sort(), ["{{workflow.name}}", "{{workflow.status}}"]);
 });

@@ -54,6 +54,20 @@ function memoryMi(v) {
   return m && Number(m[1]) * (m[2] === "Gi" ? 1024 : 1);
 }
 
+// NOTE: Argo substitutes {{...}} and evaluates {{=expr}} in every template string inside the workflow controller and has no escape syntax, so a value from a repository file must never carry one.
+export function findTemplateTags(value, path, allowed = []) {
+  if (typeof value === "string") {
+    return value.includes("{{") && !allowed.includes(value) ? [path] : [];
+  }
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, child]) => [
+    ...findTemplateTags(key, `${path} key "${key}"`, allowed),
+    ...findTemplateTags(child, Array.isArray(value) ? `${path}[${key}]` : `${path}.${key}`, allowed),
+  ]);
+}
+
+export const DISPATCH_TAGS = ["{{workflow.name}}", "{{workflow.status}}"];
+
 function unknownKeys(obj, allowed, where, errors) {
   for (const key of Object.keys(obj ?? {})) if (!allowed.includes(key)) errors.push(`${where}: unknown key "${key}"`);
 }
@@ -88,6 +102,9 @@ export function validateWorkflow(doc) {
     if (!isMapping(job)) {
       errors.push(`${where}: mapping required`);
       continue;
+    }
+    for (const tagged of findTemplateTags(job, where)) {
+      errors.push(`${tagged}: must not contain "{{"; Argo would evaluate it in the workflow controller`);
     }
     if (job.needs !== undefined && !isStringList(job.needs)) {
       errors.push(`${where}.needs: list of job names`);

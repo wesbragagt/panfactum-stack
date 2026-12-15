@@ -27,6 +27,27 @@ test("matches push workflows by branch and path filters", async () => {
   assert.equal(await matchesWorkflow(workflow, { name: "pull_request" }, async () => assert.fail()), false);
 });
 
+test("rejects template tags and names the field", () => {
+  const job = { image: "alpine", env: { A: "x" }, resources: { cpu: "1" }, steps: [{ name: "n", run: "true" }] };
+  const fields = {
+    "jobs.test.image": (j, v) => { j.image = v; },
+    "jobs.test.env.A": (j, v) => { j.env.A = v; },
+    "jobs.test.resources.cpu": (j, v) => { j.resources.cpu = v; },
+    "jobs.test.steps[0].name": (j, v) => { j.steps[0].name = v; },
+    "jobs.test.steps[0].run": (j, v) => { j.steps[0].run = v; },
+  };
+  for (const [field, set] of Object.entries(fields)) {
+    for (const value of ["{{workflow.name}}", "a {{=sprig.repeat('a',3)}} b"]) {
+      const copy = structuredClone(job);
+      set(copy, value);
+      const errors = validateWorkflow({ ...workflow, jobs: { test: copy } }).filter((e) => e.includes("{{"));
+      assert.equal(errors.length, 1, `${field}: ${errors.join("\n")}`);
+      assert.ok(errors[0].startsWith(`${field}: must not contain "{{"`), errors[0]);
+    }
+  }
+  assert.deepEqual(validateWorkflow({ ...workflow, jobs: { test: { ...job, steps: [{ run: "echo '{ {x} }' ${HOME}" }] } } }), []);
+});
+
 test("rejects a build job and points to the trusted_build.images module input", () => {
   for (const publish of [{ build }, { build, needs: ["test"] }, { build: null }]) {
     const errors = validateWorkflow({ ...workflow, jobs: { ...workflow.jobs, publish } });

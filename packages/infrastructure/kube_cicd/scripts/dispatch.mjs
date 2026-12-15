@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { repoToken, request } from "./github.mjs";
 import { parse } from "./yaml.mjs";
-import { isCommitSha, matchesWorkflow, validateWorkflow } from "./workflow-contract.mjs";
+import { DISPATCH_TAGS, findTemplateTags, isCommitSha, matchesWorkflow, validateWorkflow } from "./workflow-contract.mjs";
 
 const env = process.env;
 const repo = env.REPO;
@@ -367,7 +367,10 @@ try {
         checkRuns[job] = run.id;
       }
       try {
-        const response = await workflowRequest(null, render(doc, path, name, checkRuns, origin, deferred));
+        const workflow = render(doc, path, name, checkRuns, origin, deferred);
+        const [tagged] = findTemplateTags(workflow.spec, "spec", DISPATCH_TAGS);
+        if (tagged) throw new Error(`${tagged} contains "{{", which Argo would evaluate in the workflow controller`);
+        const response = await workflowRequest(null, workflow);
         if (response.status === 409 && (deferred || delivered)) {
           console.log(`${path}: already dispatched as ${name}`);
           continue;
