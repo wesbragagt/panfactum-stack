@@ -496,7 +496,7 @@ run "tf_planner_only_with_pr_plan" {
   }
 
   assert {
-    condition     = length(kubernetes_service_account.tf_planner) + length(module.tf_planner_workflow_identity) + length(aws_iam_role_policy_attachment.tf_planner_read_only) + length(kubernetes_cluster_role.tf_planner) + length(kubernetes_cluster_role_binding.tf_planner) + length(vault_policy.tf_planner) + length(vault_kubernetes_auth_backend_role.tf_planner) == 0
+    condition     = length(kubernetes_service_account.tf_planner) + length(module.tf_planner_aws_identity) + length(aws_iam_role_policy_attachment.tf_planner_read_only) + length(kubernetes_cluster_role_binding.tf_planner) + length(vault_policy.tf_planner) + length(vault_kubernetes_auth_backend_role.tf_planner) == 0
     error_message = "The tf-planner identity must not exist unless a deploy sets pr_plan"
   }
 
@@ -522,8 +522,24 @@ run "tf_planner_is_read_only" {
   }
 
   assert {
-    condition     = toset(one(kubernetes_cluster_role.tf_planner[0].rule).verbs) == toset(["get", "list", "watch"])
-    error_message = "The planner ClusterRole must only read"
+    condition     = kubernetes_cluster_role_binding.tf_planner[0].role_ref[0].name == "view"
+    error_message = "The planner must bind only the built-in view role, which excludes Secrets and nodes/proxy"
+  }
+
+  assert {
+    condition     = !contains([for b in values(kubernetes_role_binding.checks) : b.subject[0].name], kubernetes_service_account.tf_planner[0].metadata[0].name)
+    error_message = "The planner must not get the executor's workflowtaskresults write"
+  }
+
+  assert {
+    condition = alltrue([for a in ["ec2:DescribeInstanceAttribute", "ec2:DescribeLaunchTemplateVersions", "ec2:GetLaunchTemplateData"] :
+    contains(flatten([for s in data.aws_iam_policy_document.tf_planner_deny[0].statement : s.actions if s.effect == "Deny"]), a)])
+    error_message = "The planner must be denied EC2 user data, which holds Talos machine secrets"
+  }
+
+  assert {
+    condition     = one([for s in data.aws_iam_policy_document.tf_planner_deny[0].statement : s.not_resources if s.effect == "Deny" && contains(s.actions, "s3:GetObject")]) == toset(["arn:aws:s3:::*/*.tfstate"])
+    error_message = "The planner may read only Terraform state objects from S3"
   }
 
   assert {

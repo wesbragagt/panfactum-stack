@@ -11,47 +11,66 @@ resource "kubernetes_service_account" "tf_planner" {
   }
 }
 
-module "tf_planner_workflow_identity" {
+# NOTE: ReadOnlyAccess also returns credential data and consumes queue messages. EC2 user data holds Talos machine secrets,
+# S3 objects include Velero and database backups, and sqs:ReceiveMessage hides Karpenter interruption events.
+# Terraform state stays readable, as the operator accepted for PR plans.
+data "aws_iam_policy_document" "tf_planner_deny" {
+  count = local.tf_planner_enabled ? 1 : 0
+
+  statement {
+    effect = "Deny"
+    actions = [
+      "autoscaling:DescribeLaunchConfigurations",
+      "ec2:DescribeInstanceAttribute",
+      "ec2:DescribeLaunchTemplateVersions",
+      "ec2:DescribeSpotFleetRequests",
+      "ec2:GetLaunchTemplateData",
+      "sqs:ReceiveMessage",
+    ]
+    resources = ["*"]
+  }
+  statement {
+    effect        = "Deny"
+    actions       = ["s3:GetObject", "s3:GetObjectVersion"]
+    not_resources = ["arn:aws:s3:::*/*.tfstate"]
+  }
+}
+
+# NOTE: kube_sa_auth_workflow would bind a workflowtaskresults writer Role and s3:* on the Argo bucket to this account.
+# The plan template must run its executor as cicd-executor, so PR code cannot forge step results.
+module "tf_planner_aws_identity" {
   count  = local.tf_planner_enabled ? 1 : 0
-  source = "../kube_sa_auth_workflow"
+  source = "../kube_sa_auth_aws"
 
   service_account           = kubernetes_service_account.tf_planner[0].metadata[0].name
   service_account_namespace = kubernetes_service_account.tf_planner[0].metadata[0].namespace
-  oidc_provider             = var.oidc_provider
+  iam_policy_json           = data.aws_iam_policy_document.tf_planner_deny[0].json
+  custom_oidc_enabled       = var.oidc_provider != null
+  oidc_provider_arn         = try(var.oidc_provider.arn, null)
+  oidc_issuer_url           = try(var.oidc_provider.issuer_url, null)
+  # NOTE: IP restrictions discover EKS-tagged subnets, and self-managed nodes egress from changing public IPs.
+  ip_restrictions_enabled = var.oidc_provider == null
 }
 
 # NOTE: aws_iam_policy_attachment is exclusive per policy and would detach ReadOnlyAccess from every other role.
 resource "aws_iam_role_policy_attachment" "tf_planner_read_only" {
   count = local.tf_planner_enabled ? 1 : 0
 
-  role       = module.tf_planner_workflow_identity[0].role_name
+  role       = module.tf_planner_aws_identity[0].role_name
   policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
-# NOTE: view excludes Secrets, roles and cluster-scoped objects such as CRDs, and a plan refreshes all of them.
-resource "kubernetes_cluster_role" "tf_planner" {
+# NOTE: view excludes Secrets, nodes/proxy and pods/exec. Plans that refresh Secrets, RBAC or cluster-scoped objects fail.
+resource "kubernetes_cluster_role_binding" "tf_planner" {
   count = local.tf_planner_enabled ? 1 : 0
 
   metadata {
     name = "${var.namespace}-${kubernetes_service_account.tf_planner[0].metadata[0].name}"
   }
-  rule {
-    api_groups = ["*"]
-    resources  = ["*"]
-    verbs      = ["get", "list", "watch"]
-  }
-}
-
-resource "kubernetes_cluster_role_binding" "tf_planner" {
-  count = local.tf_planner_enabled ? 1 : 0
-
-  metadata {
-    name = kubernetes_cluster_role.tf_planner[0].metadata[0].name
-  }
   role_ref {
     api_group = "rbac.authorization.k8s.io"
     kind      = "ClusterRole"
-    name      = kubernetes_cluster_role.tf_planner[0].metadata[0].name
+    name      = "view"
   }
   subject {
     kind      = "ServiceAccount"

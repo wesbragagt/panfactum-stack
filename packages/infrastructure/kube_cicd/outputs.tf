@@ -64,7 +64,7 @@ output "tf_planner" {
     service_account = kubernetes_service_account.tf_planner[0].metadata[0].name
     namespace       = kubernetes_service_account.tf_planner[0].metadata[0].namespace
     vault_role      = vault_kubernetes_auth_backend_role.tf_planner[0].role_name
-    role_arn        = module.tf_planner_workflow_identity[0].role_arn
+    role_arn        = module.tf_planner_aws_identity[0].role_arn
   }
 }
 
