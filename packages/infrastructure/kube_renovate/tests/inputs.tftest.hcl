@@ -56,14 +56,14 @@ run "aggressive_groups_non_major" {
   }
 }
 
-run "security_reenables_patch_updates" {
+run "security_disables_every_update_type_but_patch" {
   command = plan
   variables {
     repositories = ["wesbragagt/homelab"]
     preset       = "security"
   }
   assert {
-    condition     = contains(jsondecode(kubernetes_config_map.renovate.data["config.json"]).extends, "security:only-security-updates") && jsondecode(kubernetes_config_map.renovate.data["config.json"]).packageRules[0].enabled
-    error_message = "security must extend only-security-updates and re-enable patch updates"
+    condition     = !contains(jsondecode(kubernetes_config_map.renovate.data["config.json"]).packageRules[0].matchUpdateTypes, "patch") && !jsondecode(kubernetes_config_map.renovate.data["config.json"]).packageRules[0].enabled && jsondecode(kubernetes_config_map.renovate.data["config.json"]).osvVulnerabilityAlerts && jsondecode(kubernetes_config_map.renovate.data["config.json"]).separateMinorPatch
+    error_message = "security must disable non-patch update types, keep separate patch updates and enable OSV alerts"
   }
 }

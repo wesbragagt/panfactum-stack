@@ -38,9 +38,16 @@ resource "kubernetes_config_map" "renovate" {
         packageRules      = [{ matchUpdateTypes = ["minor", "patch", "pin", "digest"], automerge = true }]
       }
       security = {
-        extends = ["security:only-security-updates"]
-        # NOTE: the preset disables every update except vulnerability fixes; this re-enables patch updates.
-        packageRules = [{ matchUpdateTypes = ["patch"], enabled = true }]
+        extends                = ["config:recommended"]
+        osvVulnerabilityAlerts = true
+        vulnerabilityAlerts    = { enabled = true }
+        # NOTE: without it Renovate folds a patch into the newer minor update, which the rule below disables.
+        separateMinorPatch = true
+        # NOTE: disabling by update type keeps patch lookups; vulnerability fixes force enabled=true over this rule.
+        packageRules = [{
+          matchUpdateTypes = ["major", "minor", "pin", "pinDigest", "digest", "lockFileMaintenance", "lockfileUpdate", "rollback", "bump", "replacement"]
+          enabled          = false
+        }]
       }
       aggressive = {
         extends      = ["config:recommended", "group:allNonMajor"]
