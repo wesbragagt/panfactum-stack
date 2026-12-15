@@ -18,6 +18,9 @@ const jobRetryLimit = 1;
 // NOTE: the Sensor encodes refs because Argo evaluates "{{" in Workflow arguments before this script runs.
 const decodeBase64 = (value) => Buffer.from(value ?? "", "base64").toString("utf8");
 const gh = (path, options = {}) => request(path, { token, ...options });
+// NOTE: tf-plan-<key> clones the module's repo_url, so plan jobs are valid only in workflow files of that repository.
+const prPlans = JSON.parse(env.PR_PLANS || "{}");
+const planKeys = prPlans.repository?.toLowerCase() === repo?.toLowerCase() ? prPlans.keys ?? [] : [];
 
 try {
   if (env.DELIVERY && !retryable) throw new Error("The delivery ID is not a UUID");
@@ -320,6 +323,67 @@ try {
     });
   }
 
+  const pulls = new Map();
+  const pullRequest = async (pr) => {
+    if (!pulls.has(pr)) pulls.set(pr, await gh(`/repos/${repo}/pulls/${pr}`));
+    return pulls.get(pr);
+  };
+
+  // NOTE: the plan Workflow is only a WorkflowTemplate reference, the one shape the workflow-identities policy admits from cicd-dispatch.
+  // It carries no pr or file-hash label, so stopSuperseded never selects it; the dispatch-updates policy would deny that Stop.
+  async function submitPlans(plans, path, suffix, origin, named) {
+    for (const [job, key] of plans) {
+      const check = `terraform / ${key}`;
+      if (event.name !== "pull_request") {
+        console.log(`${path}: ${job} plans only pull requests`);
+        continue;
+      }
+      const author = (await pullRequest(event.pr)).author_association;
+      if (author !== "OWNER") {
+        await checkRun({
+          name: check, status: "completed", conclusion: "skipped", external_id: origin,
+          output: { title: `${key} skipped`, summary: `Terraform plans run only for pull requests authored by the repository owner, not ${author}.` },
+        });
+        console.log(`${path}: ${job} skipped for author ${author}`);
+        continue;
+      }
+      const name = `tf-plan-${key}-${event.sha.slice(0, 7)}-${suffix}`;
+      if (named) {
+        const existing = await workflowRequest(`/${name}`);
+        if (existing.ok) {
+          console.log(`${path}: ${job} already dispatched as ${name}`);
+          continue;
+        }
+        if (existing.status !== 404) throw new Error(`Workflow lookup failed: HTTP ${existing.status}`);
+      }
+      const detailsUrl = `${env.ARGO_URL}/workflows/${env.NAMESPACE}/${name}`;
+      const run = await checkRun({ name: check, status: "queued", external_id: origin, details_url: detailsUrl, output: queuedOutput(key, detailsUrl) });
+      const { "cicd.homelab/pr": _pr, "cicd.homelab/file-hash": _fileHash, ...labels } = jobLabels(path);
+      const workflow = {
+        apiVersion: "argoproj.io/v1alpha1",
+        kind: "Workflow",
+        metadata: { name, namespace: env.NAMESPACE, labels, annotations: { "cicd.homelab/file": path } },
+        spec: {
+          workflowTemplateRef: { name: `tf-plan-${key}` },
+          arguments: { parameters: [{ name: "git_sha", value: event.sha }, { name: "check_run_id", value: String(run.id) }] },
+        },
+      };
+      try {
+        const [tagged] = findTemplateTags(workflow, "workflow");
+        if (tagged) throw new Error(`${tagged} contains "{{", which Argo would evaluate in the workflow controller`);
+        const response = await workflowRequest("", { method: "POST", body: workflow });
+        if (!(response.ok || (response.status === 409 && named))) throw new Error(`Submit ${name}: HTTP ${response.status}`);
+        console.log(`${path}: ${response.ok ? "submitted" : "already dispatched as"} ${name}`);
+      } catch (error) {
+        await gh(`/repos/${repo}/check-runs/${run.id}`, {
+          method: "PATCH",
+          body: { status: "completed", conclusion: "failure", output: checkOutput("Submit failed", detailsUrl, String(error.message).slice(0, 1000).split(/\r?\n/).map(line => "    " + line).join("\n"), undefined, "failure") },
+        });
+        throw error;
+      }
+    }
+  }
+
   let prHead;
   // NOTE: only the event for the current PR head stops runs, so a late older delivery cannot stop the newer run.
   async function stopSuperseded(file) {
@@ -356,7 +420,7 @@ try {
         invalid.push(`${path}: ${error.message}`);
         continue;
       }
-      const errors = validateWorkflow(doc);
+      const errors = validateWorkflow(doc, planKeys);
       if (errors.length) {
         invalid.push(...errors.map((e) => `${path}: ${e}`));
         continue;
@@ -365,16 +429,27 @@ try {
         console.log(`${path}: no match`);
         continue;
       }
-      matched.push({ doc, path });
+      const isPlan = ([, job]) => Object.hasOwn(job, "plan");
+      matched.push({
+        doc: { ...doc, jobs: Object.fromEntries(Object.entries(doc.jobs).filter((entry) => !isPlan(entry))) },
+        plans: Object.entries(doc.jobs).filter(isPlan).map(([job, { plan }]) => [job, plan]),
+        path,
+      });
     }
 
-    for (const { doc, path } of matched) {
+    for (const { doc, plans, path } of matched) {
       const deferred = suiteRetry;
       // NOTE: manual runs and files_override carry no delivery ID, so they stay random and always run.
       const delivered = !suiteRetry && Boolean(env.DELIVERY);
       const suffix = suiteRetry
         ? createHash("sha256").update(JSON.stringify([env.DELIVERY.toLowerCase(), retryGroup.key])).digest("hex").slice(0, 12)
         : delivered ? createHash("sha256").update(env.DELIVERY.toLowerCase() + path).digest("hex").slice(0, 12) : randomBytes(3).toString("hex");
+      const origin = JSON.stringify({ file: path, event: { name: event.name, ref: event.ref, baseRef: event.baseRef, before: event.before, pr: event.pr } });
+      await submitPlans(plans, path, suffix, origin, deferred || delivered);
+      if (!Object.keys(doc.jobs).length) {
+        await stopSuperseded(path);
+        continue;
+      }
       const name = `${doc.name}-${event.sha.slice(0, 7)}-${suffix}`;
       if (deferred || delivered) {
         const existing = await workflowRequest(`/${name}`);
@@ -386,7 +461,6 @@ try {
         if (existing.status !== 404) throw new Error(`Workflow lookup failed: HTTP ${existing.status}`);
       }
       const checkRuns = {};
-      const origin = JSON.stringify({ file: path, event: { name: event.name, ref: event.ref, baseRef: event.baseRef, before: event.before, pr: event.pr } });
       const detailsUrl = `${env.ARGO_URL}/workflows/${env.NAMESPACE}/${name}`;
       let raced = false;
       for (const job of deferred ? [] : Object.keys(doc.jobs)) {

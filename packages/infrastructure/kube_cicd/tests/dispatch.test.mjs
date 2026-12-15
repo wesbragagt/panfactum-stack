@@ -69,7 +69,9 @@ async function mock() {
       return Response.json({ check_runs: [{ ...run, id: 123 }, { ...run, id: 124 }] });
     }
     if (scenario.startsWith("fail") && path.includes("/pulls/")) throw new Error("boom fake-installation-token");
-    if (path.endsWith("/pulls/7")) return Response.json({ head: { sha: scenario === "pr-sync-stale" ? "b".repeat(40) : sha } });
+    if (path.endsWith("/pulls/7")) return Response.json({
+      head: { sha: scenario === "pr-sync-stale" ? "b".repeat(40) : sha }, author_association: scenario === "pr-plan-member" ? "MEMBER" : "OWNER",
+    });
     if (path.includes("/compare/")) return Response.json({ files: [{ filename: "README.md" }] });
     if (path.endsWith("/contents/.argo/workflows")) return Response.json([{ type: "file", name: file.split("/").pop(), path: file }]);
     if (path.endsWith("/contents/" + file)) return Response.json({ content: Buffer.from(source).toString("base64") });
@@ -100,7 +102,10 @@ function dispatch(scenario) {
     encoding: "utf8",
     env: {
       ...process.env,
-      SCENARIO: scenario, SOURCE: JSON.stringify(scenario === "push-tagged" ? taggedSource : scenario.startsWith("fail") ? { name: "pr-tests", on: { pull_request: { paths: ["x/**"] } }, jobs: { test: source.jobs.test } } : scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
+      SCENARIO: scenario, SOURCE: JSON.stringify(scenario.startsWith("pr-plan") ? {
+        name: "pr-tests", on: { pull_request: {} },
+        jobs: { ...(scenario === "pr-plan-only" ? {} : { test: source.jobs.test }), ecr: { plan: scenario === "pr-plan-unknown" ? "other" : "aws-ecr-repos" } },
+      } : scenario === "push-tagged" ? taggedSource : scenario.startsWith("fail") ? { name: "pr-tests", on: { pull_request: { paths: ["x/**"] } }, jobs: { test: source.jobs.test } } : scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: { image: "docker:28-cli", docker: true, steps: [{ run: "true" }] } },
       } : scenario.endsWith("build") ? { ...source, jobs: { ...source.jobs, publish: { needs: ["test"], build } } } : ["pr", "pr-second", "pr-nodelivery", "pr-sync", "pr-sync-stale", "pr-sync-duplicate", "pr-duplicate", "pr-race", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: source.jobs.test },
@@ -114,6 +119,7 @@ function dispatch(scenario) {
       BEFORE_SHA: scenario === "path" ? "b".repeat(40) : "0".repeat(40),
       ARGO_URL: "https://argo.example", NAMESPACE: "cicd", CHECK_RUN_ID: "123", SENDER: "actor", GITHUB_APP_ID: "1",
       FILES_OVERRIDE: "",
+      PR_PLANS: JSON.stringify({ repository: scenario === "pr-plan-otherrepo" ? "owner/infra" : "Owner/Repo", keys: ["aws-ecr-repos"] }),
       NODE_IMAGE: pinned("node"), DOCKER_CLI_IMAGE: pinned("docker-cli"), DOCKER_DAEMON_IMAGE: pinned("docker-dind"),
       REPORT_SERVICE_ACCOUNT: "report", DOCKER_COORDINATOR_ACCOUNT: "docker-coordinator", DOCKER_NAMESPACE: "docker",
     },
@@ -347,4 +353,53 @@ test("a synchronize at the PR head stops only running runs of the same file for 
     }], scenario);
   }
   for (const scenario of ["pr-sync-stale", "pr", "push"]) assert.doesNotMatch(dispatch(scenario), /^(LIST|PATCH) /m, scenario);
+});
+
+const workflowsOf = (output) => output.split("\n").filter((line) => line.startsWith("WORKFLOW ")).map((line) => JSON.parse(line.slice(9)));
+
+test("an OWNER pull request plan job gets its own tf-plan Workflow and terraform check", () => {
+  for (const scenario of ["pr-plan", "pr-plan-only"]) {
+    const output = dispatch(scenario);
+    const checks = checksOf(output);
+    const plan = checks.find(({ name }) => name === "terraform / aws-ecr-repos");
+    assert.equal(plan.status, "queued", scenario);
+    assert.equal(JSON.parse(plan.external_id).file, ".argo/workflows/app.yaml", scenario);
+    const workflows = workflowsOf(output);
+    const planned = workflows.filter(({ metadata }) => metadata.name.startsWith("tf-plan-"));
+    assert.equal(planned.length, 1, scenario);
+    const [workflow] = planned;
+    assert.match(workflow.metadata.name, /^tf-plan-aws-ecr-repos-[a-f0-9]{7}-[a-f0-9]{12}$/, scenario);
+    assert.equal(plan.details_url, `https://argo.example/workflows/cicd/${workflow.metadata.name}`, scenario);
+    assert.deepEqual(workflow.spec, {
+      workflowTemplateRef: { name: "tf-plan-aws-ecr-repos" },
+      arguments: { parameters: [{ name: "git_sha", value: sha }, { name: "check_run_id", value: "456" }] },
+    }, scenario);
+    assert.equal(workflow.metadata.labels["cicd.homelab/pr"], undefined, scenario);
+    assert.equal(workflow.metadata.labels["cicd.homelab/file-hash"], undefined, scenario);
+    assert.doesNotMatch(JSON.stringify(workflow), /\{\{/, scenario);
+    const ordinary = workflows.filter(({ metadata }) => !metadata.name.startsWith("tf-plan-"));
+    assert.equal(ordinary.length, scenario === "pr-plan-only" ? 0 : 1, scenario);
+    for (const { spec } of ordinary) assert.ok(!spec.templates.some(({ name }) => name === "job-ecr"), scenario);
+  }
+  const names = (scenario) => workflowsOf(dispatch(scenario)).map(({ metadata }) => metadata.name);
+  assert.deepEqual(names("pr-plan"), names("pr-plan"));
+  assert.doesNotMatch(dispatch("pr-plan-duplicate"), /^(WORKFLOW|CHECK) /m);
+});
+
+test("a plan job on a pull request not authored by the OWNER starts no plan", () => {
+  const output = dispatch("pr-plan-member");
+  assert.ok(!workflowsOf(output).some(({ metadata }) => metadata.name.startsWith("tf-plan-")));
+  const plan = checksOf(output).find(({ name }) => name === "terraform / aws-ecr-repos");
+  assert.equal(plan.conclusion, "skipped");
+  assert.match(plan.output.summary, /not MEMBER/);
+});
+
+test("a plan job for a key without pr_plan, or in another repository, fails validation and starts nothing", () => {
+  for (const scenario of ["pr-plan-unknown", "pr-plan-otherrepo"]) {
+    const output = dispatch(scenario);
+    assert.doesNotMatch(output, /^WORKFLOW /m, scenario);
+    const checks = checksOf(output);
+    assert.deepEqual(checks.map(({ name, conclusion }) => [name, conclusion]), [["argo / config", "failure"]], scenario);
+    assert.match(checks[0].output.summary, /jobs\.ecr\.plan: .* is not a deploy with pr_plan/, scenario);
+  }
 });

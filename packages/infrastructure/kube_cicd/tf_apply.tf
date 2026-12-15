@@ -3,6 +3,25 @@ module "constants" {
 }
 
 locals {
+  infra_repository = regex("github\\.com/([^/]+/[^/]+?)(?:\\.git)?$", var.repo_url)[0]
+  github_app_env = [for env, key in { GITHUB_APP_ID = "app_id", GITHUB_INSTALLATION_ID = "installation_id", GITHUB_APP_PRIVATE_KEY = "private_key" } : {
+    name      = env
+    valueFrom = { secretKeyRef = { name = local.github_app_secret_name, key = key } }
+  }]
+  github_token_container = {
+    name  = "github-token"
+    image = local.node_image
+    command = ["node", "--input-type=module", "-e", join("", [
+      "import { writeFileSync } from 'node:fs'; import { repoToken } from '/cicd-scripts/github.mjs';",
+      "writeFileSync('/github/token', await repoToken(process.env.GITHUB_REPOSITORY, { contents: 'read' }), { mode: 0o600 });",
+    ])]
+    env          = concat([{ name = "GITHUB_REPOSITORY", value = local.infra_repository }], local.github_app_env)
+    volumeMounts = [{ name = "github", mountPath = "/github" }, { name = "cicd-scripts", mountPath = "/cicd-scripts" }]
+    resources = {
+      requests = { cpu = "50m", memory = "64Mi" }
+      limits   = { memory = "128Mi" }
+    }
+  }
   tf_runner_container = {
     image   = local.dev_shell_image
     command = ["bash", "/scripts/tf-apply.sh"]
@@ -116,27 +135,8 @@ resource "kubectl_manifest" "tf_apply" {
           ])
         },
         {
-          name = "clone"
-          initContainers = [{
-            name  = "github-token"
-            image = local.node_image
-            command = ["node", "--input-type=module", "-e", join("", [
-              "import { writeFileSync } from 'node:fs'; import { repoToken } from '/cicd-scripts/github.mjs';",
-              "writeFileSync('/github/token', await repoToken(process.env.GITHUB_REPOSITORY, { contents: 'read' }), { mode: 0o600 });",
-            ])]
-            env = concat(
-              [{ name = "GITHUB_REPOSITORY", value = regex("github\\.com/([^/]+/[^/]+?)(?:\\.git)?$", var.repo_url)[0] }],
-              [for env, key in { GITHUB_APP_ID = "app_id", GITHUB_INSTALLATION_ID = "installation_id", GITHUB_APP_PRIVATE_KEY = "private_key" } : {
-                name                           = env
-                valueFrom                      = { secretKeyRef = { name = local.github_app_secret_name, key = key } }
-              }],
-            )
-            volumeMounts = [{ name = "github", mountPath = "/github" }, { name = "cicd-scripts", mountPath = "/cicd-scripts" }]
-            resources = {
-              requests = { cpu = "50m", memory = "64Mi" }
-              limits   = { memory = "128Mi" }
-            }
-          }]
+          name           = "clone"
+          initContainers = [local.github_token_container]
           container = merge(local.tf_runner_container, {
             args         = ["clone"]
             workingDir   = "/work"

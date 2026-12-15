@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Usage: tf-apply.sh <clone|plan|apply>. Plan and apply run in the module directory on the run's volume.
+# Usage: tf-apply.sh <clone|clone-pr|plan|apply>. Plan and apply run in the module directory on the run's volume.
 set -euo pipefail
 
-if [[ $1 == clone ]]; then
+if [[ $1 == clone || $1 == clone-pr ]]; then
   if [[ ! $GIT_SHA =~ ^[0-9a-f]{40}$ ]]; then
     echo "git_sha must be a full 40-character commit SHA, got '$GIT_SHA'" >&2
     exit 1
   fi
-  GIT_PASSWORD=$(cat /github/token) sh /cicd-scripts/on-main.sh "$REPO_URL" "$GIT_SHA"
+  # NOTE: clone-pr is for tf-plan-* templates, which run as the read-only tf-planner and never apply.
+  if [[ $1 == clone ]]; then
+    GIT_PASSWORD=$(cat /github/token) sh /cicd-scripts/on-main.sh "$REPO_URL" "$GIT_SHA"
+  fi
   git init -q repo
   cd repo
   git remote add origin "$REPO_URL"

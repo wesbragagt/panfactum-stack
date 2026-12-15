@@ -96,7 +96,8 @@ const checkRuns = JSON.parse(process.env.DEFERRED_CHECKS ? output?.value || "{}"
 const jobs = mode === "finish" ? Object.entries(checkRuns) : [[args[0], checkRuns[args[0]]]];
 
 for (const [job, id] of jobs) {
-  if (!id) continue;
+  // NOTE: tf-plan templates take the check run ID as a Workflow argument, so it must not add a path to the API URL.
+  if (!/^[0-9]+$/.test(String(id ?? ""))) continue;
   let node = jobNode(status, job);
   if (mode === "finish" || mode === "running") {
     const run = await request(`/repos/${repo}/check-runs/${id}`, { token });
@@ -127,6 +128,9 @@ for (const [job, id] of jobs) {
   const exitCode = node?.message?.match(/^main: Error \(exit code (\d+)\)$/);
   if (exitCode) lines.push(`Job container exited with code \`${exitCode[1]}\`.`);
   else if (node?.message) lines.push(node.message.slice(0, 3000).split(/\r?\n/).map(line => "    " + line).join("\n"));
+  // NOTE: only tf-plan templates declare a summary output; job templates from workflow files declare no outputs.
+  const summary = node?.outputs?.parameters?.find(({ name }) => name === "summary")?.value;
+  if (summary) lines.push(`**${summary.slice(0, 300).replace(/[\r\n`*]/g, " ")}**`);
   const log = conclusion === "skipped" ? undefined :
     await jobLog(job).catch((error) => `Could not read the job log: ${error.message}`);
   await complete(id, conclusion, checkOutput(title, process.env.DETAILS_URL, lines.join("\n\n"), log, conclusion));

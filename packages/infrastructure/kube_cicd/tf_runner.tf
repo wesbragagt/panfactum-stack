@@ -120,6 +120,15 @@ resource "kubectl_manifest" "workflow_identity_admission" {
           ))
         },
         {
+          name       = "dispatcher"
+          expression = "'system:serviceaccount:${kubernetes_service_account.dispatch.metadata[0].namespace}:${kubernetes_service_account.dispatch.metadata[0].name}'"
+        },
+        {
+          # NOTE: exact names, so the dispatcher's exemption from checkIdentities covers no tf-apply-* or trusted-build-* template.
+          name       = "dispatchTemplates"
+          expression = jsonencode([for t in kubectl_manifest.tf_plan : yamldecode(t.yaml_body).metadata.name])
+        },
+        {
           name       = "workflowScopes"
           expression = "request.resource.resource != 'workflows' ? [] : [object.spec, object.spec.?templateDefaults.orValue({})] + object.spec.?templates.orValue([])"
         },
@@ -141,11 +150,14 @@ resource "kubectl_manifest" "workflow_identity_admission" {
                 object.spec.?workflowTemplateRef.?name.orValue('').startsWith(p.templatePrefix) &&
                 !object.spec.?workflowTemplateRef.?clusterScope.orValue(false) &&
                 object.spec.all(k, k in ['workflowTemplateRef', 'arguments', 'shutdown', 'suspend']) &&
-                !(request.userInfo.username in variables.checkIdentities)
+                (!(request.userInfo.username in variables.checkIdentities) || (
+                  request.operation == 'CREATE' && request.userInfo.username == variables.dispatcher &&
+                  object.spec.?workflowTemplateRef.?name.orValue('') in variables.dispatchTemplates
+                ))
               )
             )
           CEL
-          messageExpression = "'workflow identity rule: ' + variables.pairs.map(p, 'service account ' + p.serviceAccount + ' and Workflow names starting ' + p.templatePrefix + ' are only for a Workflow that references WorkflowTemplate ' + p.templatePrefix + '<key> with arguments and no other spec fields').join('; ') + '; check identities cannot create or change these Workflows'"
+          messageExpression = "'workflow identity rule: ' + variables.pairs.map(p, 'service account ' + p.serviceAccount + ' and Workflow names starting ' + p.templatePrefix + ' are only for a Workflow that references WorkflowTemplate ' + p.templatePrefix + '<key> with arguments and no other spec fields').join('; ') + '; check identities cannot create or change these Workflows, except that ' + variables.dispatcher + ' may create Workflows that reference ' + (variables.dispatchTemplates.size() > 0 ? variables.dispatchTemplates.join(', ') : 'no template')"
           message           = "workflow identity rule: an identity service account is only for a Workflow that references its WorkflowTemplate with arguments and no other spec fields, and check identities cannot create or change it"
         },
         {

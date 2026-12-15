@@ -171,6 +171,28 @@ Find the approver with:
 kubectl -n cicd get wf <workflow> -o json | jq '{labels: .metadata.labels, approve: [.status.nodes[] | select(.displayName == "approve") | .message]}'
 ```
 
+## Pull request plans
+
+Each `pr_plan` deploy also creates WorkflowTemplate `tf-plan-<key>`. A workflow file plans it with a job that has only a `plan` key:
+
+```yaml
+name: infra
+on:
+  pull_request:
+    paths: ["environments/homelab/us-east-2/aws_ecr_repos/**"]
+jobs:
+  ecr:
+    plan: aws-ecr-repos
+```
+
+1. Validation: the key must be a `pr_plan` deploy, the file must be in the repository of `repo_url`, the file must not have `on.push`, no job may `need` a plan job, and a key appears once per file. Anything else fails the `argo / config` check and starts nothing.
+2. Author: the dispatcher reads `author_association` from `GET /pulls/<n>`, for webhooks and check re-runs alike. Only `OWNER` pull requests get a plan; others get a `skipped` check `terraform / <key>`.
+3. Dispatch: it creates check run `terraform / <key>` and a Workflow `tf-plan-<key>-<sha7>-<suffix>` (same suffix rule as the file's Workflow, so a redelivery creates nothing). The Workflow is only `workflowTemplateRef` plus `git_sha` and `check_run_id`. The `workflow-identities` policy lets `cicd-dispatch` create exactly that, for the listed `tf-plan-<key>` templates and no others; `tf-apply-*` and `trusted-build-*` stay denied to every check identity.
+4. Run: one pod. Init containers mint a read-only GitHub token into a memory volume and clone the pull request head (`tf-apply.sh clone-pr`, which skips only the main-branch check). The plan container does not mount that volume. It runs `tf-apply.sh plan` (`-lock=false`) as `tf-planner`, with the plan file on the pod's emptyDir. A mutex `tf-plan-<tf_apply_dir>` queues plans of one module, separate from `tf-apply-*`.
+5. Report: `cicd-report` pods run `report.mjs`. The check shows the `Plan: ...` summary and the last 60,000 characters of the plan log, which uses Terraform's own `(sensitive value)` masking.
+
+A new push does not stop an older plan. The `dispatch-updates` policy lets `cicd-dispatch` stop only job Workflows without a `workflowTemplateRef`, so plan Workflows carry no `cicd.homelab/pr` or `file-hash` label. The mutex makes the newer plan wait until the older one ends. A plan job runs pull request code as `tf-planner`, so the module still needs the single-owner condition described above. Deploy keys with `pr_plan` are limited to 34 characters so Workflow names fit the 63-character label limit.
+
 ## Slack approval
 
 A `deploys` entry can set an optional `slack` object. The run then posts its plan summary to a Slack channel with Approve and Reject buttons. A click from an allowlisted user resumes or stops the run, and the message is rewritten with the outcome. Approval in the Argo UI or CLI keeps working with or without `slack`.

@@ -28,6 +28,7 @@ async function mock() {
           cancelled: { name: "wf.cancelled", phase: "Failed", message: "workflow shutdown with strategy:  Stop" },
           omitted: { name: "wf.omitted", phase: "Omitted" },
           skipped: { name: "wf.skipped", phase: "Skipped" },
+          plan: { name: "wf.plan", phase: "Succeeded", outputs: { parameters: [{ name: "summary", value: "Plan: 0 to add, 3 to change, 0 to destroy." }] } },
           retried: { name: "wf.retried", type: "Retry", phase: "Running" },
           retried0: { name: "wf.retried(0)", type: "Pod", phase: "Error" },
           ...(workflowReads > 1 ? { retried1: { name: "wf.retried(1)", type: "Pod", phase: workflowReads > 2 ? "Succeeded" : "Pending" } } : {}),
@@ -104,4 +105,10 @@ test("a running hook on a retried job waits through an errored attempt and repor
 test("a running hook on a retried job reports an errored last attempt as failed", () => {
   const results = report(["running", "retried"], { CHECK_RUNS: JSON.stringify({ retried: 10 }), JOB_RETRY_LIMIT: "0" });
   assert.equal(results.at(-1)[1].conclusion, "failure");
+});
+
+test("a tf-plan check shows the plan summary, and a non-numeric check run ID reaches no API path", () => {
+  const results = report(["finish", "Succeeded"], { DEFERRED_CHECKS: "", CHECK_RUNS: JSON.stringify({ plan: "11", ok: "../../../x" }) });
+  assert.deepEqual(results.map(([id, { conclusion }]) => [id, conclusion]), [["11", "success"]]);
+  assert.match(results[0][1].output.summary, /\*\*Plan: 0 to add, 3 to change, 0 to destroy\.\*\*/);
 });

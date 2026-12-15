@@ -194,7 +194,7 @@ variable "repo_url" {
 }
 
 variable "deploys" {
-  description = "Terragrunt modules applied through approval workflows. Each key creates WorkflowTemplate tf-apply-<key> that plans tf_apply_dir (relative to the repository root), suspends for approval and applies the saved plan. A non-empty map creates the shared tf-runner identity. pr_plan = true on any entry also creates the read-only tf-planner identity, admitted only on tf-plan-* Workflows."
+  description = "Terragrunt modules applied through approval workflows. Each key creates WorkflowTemplate tf-apply-<key> that plans tf_apply_dir (relative to the repository root), suspends for approval and applies the saved plan. A non-empty map creates the shared tf-runner identity. pr_plan = true on an entry also creates WorkflowTemplate tf-plan-<key>, which plans pull request code as the read-only tf-planner identity for a `plan: <key>` job in .argo/workflows."
   default     = {}
   type = map(object({
     tf_apply_dir    = string
@@ -211,6 +211,12 @@ variable "deploys" {
   validation {
     condition     = alltrue([for key in keys(var.deploys) : can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", key))])
     error_message = "Each deploys key must be kebab-case."
+  }
+
+  # NOTE: dispatch names plan Workflows tf-plan-<key>-<7 SHA characters>-<12 hex>, which must fit the 63 character label value limit.
+  validation {
+    condition     = alltrue([for key, deploy in var.deploys : length(key) <= 34 if deploy.pr_plan])
+    error_message = "Each deploys key with pr_plan must be at most 34 characters."
   }
 
   # NOTE: the directories become IAM resource ARNs, so wildcards and ".." segments would widen what the planner can read.

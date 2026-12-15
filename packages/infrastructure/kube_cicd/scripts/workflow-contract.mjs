@@ -76,8 +76,10 @@ function isStringList(v) {
   return Array.isArray(v) && v.every((s) => typeof s === "string");
 }
 
-export function validateWorkflow(doc) {
+// NOTE: planKeys are the deploy keys with pr_plan; a plan job becomes its own tf-plan-<key> Workflow, so it takes no other keys.
+export function validateWorkflow(doc, planKeys = []) {
   const errors = [];
+  const planned = new Set();
   if (!isMapping(doc)) return ["file is not a YAML mapping"];
   unknownKeys(doc, ["name", "on", "jobs"], "top level", errors);
   if (typeof doc.name !== "string" || !NAME.test(doc.name)) errors.push("name: required, lowercase letters, digits and '-'");
@@ -109,7 +111,21 @@ export function validateWorkflow(doc) {
     if (job.needs !== undefined && !isStringList(job.needs)) {
       errors.push(`${where}.needs: list of job names`);
     } else {
-      for (const need of job.needs ?? []) if (!Object.hasOwn(jobs, need)) errors.push(`${where}.needs: unknown job "${need}"`);
+      for (const need of job.needs ?? []) {
+        if (!Object.hasOwn(jobs, need)) errors.push(`${where}.needs: unknown job "${need}"`);
+        else if (isMapping(jobs[need]) && Object.hasOwn(jobs[need], "plan")) errors.push(`${where}.needs: "${need}" is a plan job, which runs in its own Workflow`);
+      }
+    }
+    if (Object.hasOwn(job, "plan")) {
+      unknownKeys(job, ["plan"], where, errors);
+      if (!planKeys.includes(job.plan)) {
+        errors.push(`${where}.plan: ${JSON.stringify(job.plan)} is not a deploy with pr_plan; allowed: ${planKeys.join(", ") || "none"}`);
+      } else if (planned.has(job.plan)) {
+        errors.push(`${where}.plan: "${job.plan}" is planned by another job in this file`);
+      }
+      planned.add(job.plan);
+      if (doc.on?.push !== undefined) errors.push(`${where}.plan: plan jobs run only on pull_request; remove on.push`);
+      continue;
     }
     if (Object.hasOwn(job, "build")) {
       errors.push(`${where}.build: workflow files cannot publish images; declare the image in the kube_cicd input trusted_build.images`);

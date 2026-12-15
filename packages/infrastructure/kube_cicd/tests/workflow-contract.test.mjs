@@ -77,3 +77,18 @@ test("resolves regular checkout paths and rejects every selected symlink compone
   assert.throws(() => resolveBuildPaths(root, { ...build, dockerfile: "apps/go-crud" }), /Invalid checkout path/);
   assert.throws(() => resolveBuildPaths(root, { ...build, dockerfile: "../Dockerfile" }), /repository-relative/);
 });
+
+test("a plan job names one pr_plan deploy, takes no other keys and runs only on pull_request", () => {
+  const pr = { name: "infra", on: { pull_request: {} }, jobs: { ecr: { plan: "aws-ecr-repos" } } };
+  const keys = ["aws-ecr-repos"];
+  const errors = (doc, allowed = keys) => validateWorkflow(doc, allowed).join("\n");
+  assert.deepEqual(validateWorkflow(pr, keys), []);
+  assert.match(errors(pr, []), /^jobs\.ecr\.plan: "aws-ecr-repos" is not a deploy with pr_plan; allowed: none$/);
+  assert.match(errors({ ...pr, jobs: { ecr: { plan: "other" } } }), /^jobs\.ecr\.plan: "other" is not a deploy with pr_plan/);
+  assert.match(errors({ ...pr, jobs: { ecr: { plan: "aws-ecr-repos", image: "alpine" } } }), /^jobs\.ecr: unknown key "image"$/);
+  assert.match(errors({ ...pr, jobs: { ecr: { plan: "aws-ecr-repos", needs: [] } } }), /^jobs\.ecr: unknown key "needs"$/);
+  assert.match(errors({ ...pr, on: { pull_request: {}, push: null } }), /^jobs\.ecr\.plan: plan jobs run only on pull_request/);
+  assert.match(errors({ ...pr, jobs: { a: { plan: "aws-ecr-repos" }, b: { plan: "aws-ecr-repos" } } }), /^jobs\.b\.plan: .*another job/);
+  assert.match(errors({ ...pr, jobs: { ecr: { plan: "aws-ecr-repos" }, t: { needs: ["ecr"], image: "alpine", steps: [{ run: "true" }] } } }),
+    /^jobs\.t\.needs: "ecr" is a plan job/);
+});

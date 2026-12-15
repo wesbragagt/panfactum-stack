@@ -620,6 +620,126 @@ run "tf_planner_requires_tf_state" {
   expect_failures = [var.tf_state]
 }
 
+run "tf_plan_template_runs_pr_code_only_as_planner" {
+  command = plan
+
+  variables {
+    deploys  = { other = { tf_apply_dir = "environments/prod/us-east-2/other", pr_plan = true } }
+    tf_state = { bucket = "tf-state", repo_name = "repo" }
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.tf_plan["other"].yaml_body).spec.serviceAccountName == kubernetes_service_account.tf_planner[0].metadata[0].name
+    error_message = "tf-plan-<key> must run as tf-planner"
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.tf_plan["other"].yaml_body).spec.executor.serviceAccountName == kubernetes_service_account.executor.metadata[0].name
+    error_message = "The executor must report step results as cicd-executor, because tf-planner cannot write workflowtaskresults"
+  }
+
+  assert {
+    condition = { for e in one([for t in yamldecode(kubectl_manifest.tf_plan["other"].yaml_body).spec.templates : t.container if t.name == "plan"]).env : e.name => e.value if contains(["VAULT_ROLE", "RUNNER_IDENTITY"], e.name) } == {
+      VAULT_ROLE      = vault_kubernetes_auth_backend_role.tf_planner[0].role_name
+      RUNNER_IDENTITY = kubernetes_service_account.tf_planner[0].metadata[0].name
+    }
+    error_message = "The plan container must log in to Vault and AWS as tf-planner, not tf-runner"
+  }
+
+  assert {
+    condition     = !contains([for m in one([for t in yamldecode(kubectl_manifest.tf_plan["other"].yaml_body).spec.templates : t.container if t.name == "plan"]).volumeMounts : m.name], "github")
+    error_message = "The container that runs pull request code must not mount the GitHub token volume"
+  }
+
+  assert {
+    condition     = one([for c in one([for t in yamldecode(kubectl_manifest.tf_plan["other"].yaml_body).spec.templates : t.initContainers if t.name == "plan"]) : c.args if c.name == "clone"]) == ["clone-pr"]
+    error_message = "The clone must skip only the main-branch guard, which pull request heads cannot pass"
+  }
+
+  assert {
+    condition = alltrue([for t in yamldecode(kubectl_manifest.tf_plan["other"].yaml_body).spec.templates :
+    t.serviceAccountName == kubernetes_service_account.report.metadata[0].name if can(t.container.command) && try(t.container.command[1], "") == "/scripts/report.mjs"])
+    error_message = "Only cicd-report pods, never tf-planner pods, may hold the GitHub App key that reports the check run"
+  }
+}
+
+run "tf_plan_template_per_pr_plan_deploy" {
+  command = plan
+
+  variables {
+    deploys = {
+      example = { tf_apply_dir = "environments/prod/us-east-2/example" }
+      other   = { tf_apply_dir = "environments/prod/us-east-2/Other_Dir", pr_plan = true }
+    }
+    tf_state = { bucket = "tf-state", repo_name = "repo" }
+  }
+
+  assert {
+    condition     = keys(kubectl_manifest.tf_plan) == ["other"]
+    error_message = "Only deploys with pr_plan may get a tf-plan-<key> WorkflowTemplate"
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.tf_plan["other"].yaml_body).spec.synchronization.mutex.name == "tf-plan-environments-prod-us-east-2-other-dir"
+    error_message = "Plans must use a mutex per directory that differs from the tf-apply mutex"
+  }
+
+  assert {
+    condition = jsondecode(one([for e in yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].container.env : e.value if e.name == "PR_PLANS"])) == {
+      repository = "owner/infra"
+      keys       = ["other"]
+    }
+    error_message = "Dispatch may accept plan jobs only for pr_plan deploys of the repository that tf-plan templates clone"
+  }
+}
+
+run "dispatch_exemption_admits_only_tf_plan_templates" {
+  command = plan
+
+  variables {
+    deploys = {
+      example = { tf_apply_dir = "environments/prod/us-east-2/example" }
+      other   = { tf_apply_dir = "environments/prod/us-east-2/other", pr_plan = true }
+    }
+    tf_state = { bucket = "tf-state", repo_name = "repo" }
+    trusted_build = {
+      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+      oidc_issuer_url   = "https://oidc.example"
+      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      images            = { app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] } }
+    }
+  }
+
+  assert {
+    condition     = strcontains(yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.validations[0].expression, "request.operation == 'CREATE' && request.userInfo.username == variables.dispatcher &&\n      object.spec.?workflowTemplateRef.?name.orValue('') in variables.dispatchTemplates")
+    error_message = "The workflow rule must let cicd-dispatch create Workflows that reference a listed template, by exact name"
+  }
+
+  assert {
+    condition = one([for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "dispatcher"]) == (
+      "'system:serviceaccount:${var.namespace}:${kubernetes_service_account.dispatch.metadata[0].name}'"
+    )
+    error_message = "Only cicd-dispatch may use the exemption"
+  }
+
+  assert {
+    condition     = jsondecode(one([for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "dispatchTemplates"])) == ["tf-plan-other"]
+    error_message = "The exemption must list only tf-plan-<key> templates, never tf-apply-* or trusted-build-*"
+  }
+}
+
+run "rejects_long_pr_plan_deploy_key" {
+  command = plan
+
+  variables {
+    deploys  = { a-deploy-key-that-has-35-characters = { tf_apply_dir = "environments/prod/other", pr_plan = true } }
+    tf_state = { bucket = "tf-state", repo_name = "repo" }
+  }
+
+  expect_failures = [var.deploys]
+}
+
 run "workflow_identity_admission_pairs" {
   command = plan
 
