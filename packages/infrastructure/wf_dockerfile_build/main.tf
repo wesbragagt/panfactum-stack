@@ -344,7 +344,7 @@ resource "kubectl_manifest" "workflow_template" {
       namespace = var.namespace
       labels    = module.image_builder_workflow.labels
     }
-    spec = module.image_builder_workflow.workflow_spec
+    spec = merge(module.image_builder_workflow.workflow_spec, var.pod_spec_patch == null ? {} : { podSpecPatch = var.pod_spec_patch })
   })
 
   server_side_apply = true

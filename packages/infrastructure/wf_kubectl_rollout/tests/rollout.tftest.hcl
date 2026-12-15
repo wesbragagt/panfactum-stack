@@ -29,12 +29,11 @@ mock_provider "random" {
 }
 
 variables {
-  name                               = "rollout-app"
-  namespace                          = "cicd"
-  workflow_service_account_namespace = "cicd"
-  target_namespace                   = "app"
-  image_repository                   = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-  deployments                        = [{ name = "web", container = "web" }]
+  name             = "rollout-app"
+  namespace        = "cicd"
+  target_namespace = "app"
+  image_repository = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+  deployments      = [{ name = "web", container = "web" }]
 }
 
 run "init_job_rbac_only_with_init_jobs" {
@@ -60,6 +59,28 @@ run "init_job_rbac_with_init_jobs" {
   assert {
     condition     = length(kubernetes_role.rollout_init) == 1 && kubernetes_role.rollout_init[0].metadata[0].namespace == "app"
     error_message = "Init job permissions must be granted in the target namespace"
+  }
+}
+
+run "rollout_rbac_binds_only_the_workflow_service_account" {
+  command = plan
+
+  variables {
+    init_jobs = [{
+      name         = "migrate"
+      inherit_from = { deployment = "web", container = "web" }
+      command      = ["migrate"]
+    }]
+  }
+
+  assert {
+    condition = alltrue([for binding in [kubernetes_role_binding.rollout, kubernetes_role_binding.rollout_init[0]] :
+      length(binding.subject) == 1 &&
+      binding.subject[0].kind == "ServiceAccount" &&
+      binding.subject[0].name == module.rollout_workflow.service_account_name &&
+      binding.subject[0].namespace == var.namespace
+    ])
+    error_message = "Deployment and init job rights must go only to the rollout workflow ServiceAccount, never to a namespace group"
   }
 }
 

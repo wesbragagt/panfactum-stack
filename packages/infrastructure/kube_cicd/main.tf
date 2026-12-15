@@ -93,6 +93,7 @@ module "build" {
   github_app_secret_name = local.github_app_secret_name
   main_guard_script      = file("${path.module}/scripts/on-main.sh")
   oidc_provider          = var.oidc_provider
+  pod_spec_patch         = local.executor_pod_spec_patch
   dockerfile_path        = each.value.build.dockerfile_path
   build_context          = each.value.build.build_context
   args                   = each.value.build.args

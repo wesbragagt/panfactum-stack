@@ -155,3 +155,9 @@ variable "oidc_provider" {
   })
   default = null
 }
+
+variable "pod_spec_patch" {
+  description = "Workflow-level podSpecPatch of the WorkflowTemplate, applied to every pod it runs. Null sets none."
+  type        = string
+  default     = null
+}

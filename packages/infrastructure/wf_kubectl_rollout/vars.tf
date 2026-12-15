@@ -8,11 +8,6 @@ variable "namespace" {
   type        = string
 }
 
-variable "workflow_service_account_namespace" {
-  description = "The namespace whose service accounts are allowed to roll the target deployments. RoleBinding subject is system:serviceaccounts:<this>."
-  type        = string
-}
-
 variable "target_namespace" {
   description = "The namespace containing the deployments to roll"
   type        = string

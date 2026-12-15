@@ -22,3 +22,13 @@ output "entrypoint" {
   description = "The name of the first template in the Workflow"
   value       = local.entrypoint
 }
+
+output "service_account_name" {
+  description = "The ServiceAccount that runs the build pods"
+  value       = module.image_builder_workflow.service_account_name
+}
+
+output "scripts_config_map_name" {
+  description = "The ConfigMap of scripts mounted into the build pods"
+  value       = kubernetes_config_map.scripts.metadata[0].name
+}

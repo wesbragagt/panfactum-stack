@@ -82,10 +82,11 @@ module "push_sensor" {
           resource = {
             apiVersion = "argoproj.io/v1alpha1"
             kind       = "Workflow"
-            metadata   = { generateName = "push-${each.key}-", namespace = module.namespace.namespace }
+            # NOTE: the workflow identity rule admits a project identity Workflow only when its name and template share a prefix
+            # and its spec holds only the template reference and arguments.
+            metadata = { generateName = "${local.push_workflow_templates[each.key]}-", namespace = module.namespace.namespace }
             spec = {
               workflowTemplateRef = { name = local.push_workflow_templates[each.key] }
-              podSpecPatch        = local.executor_pod_spec_patch
               arguments           = each.value.rollout != null ? module.build_deploy[each.key].arguments : module.build[each.key].arguments
             }
           }

@@ -218,6 +218,7 @@ run "trusted_build_identity_admission_without_deploys" {
   command = plan
 
   variables {
+    projects = {}
     trusted_build = {
       oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
       oidc_issuer_url   = "https://oidc.example"
@@ -434,6 +435,10 @@ run "rejects_non_github_global_code_repo" {
 run "tf_runner_absent_without_deploys" {
   command = plan
 
+  variables {
+    projects = {}
+  }
+
   assert {
     condition     = length(kubernetes_service_account.tf_runner) + length(kubernetes_cluster_role_binding.tf_runner) + length(vault_kubernetes_auth_backend_role.tf_runner) + length(module.tf_runner_workflow_identity) + length(kubectl_manifest.workflow_identity_admission) + length(kubectl_manifest.workflow_identity_admission_binding) + length(kubectl_manifest.identity_input_admission) + length(kubectl_manifest.identity_input_admission_binding) == 0
     error_message = "The tf-runner identity must not exist without deploys"
@@ -487,7 +492,8 @@ run "identity_input_admission_rules" {
   command = plan
 
   variables {
-    deploys = { example = { tf_apply_dir = "environments/prod/us-east-2/example" } }
+    projects = {}
+    deploys  = { example = { tf_apply_dir = "environments/prod/us-east-2/example" } }
   }
 
   assert {
@@ -536,6 +542,99 @@ run "identity_input_admission_rules" {
       for v in yamldecode(kubectl_manifest.identity_input_admission[0].yaml_body).spec.variables : v.expression if v.name == "applier"
     ])) == var.terraform_applier
     error_message = "The policy must exempt only the Terraform applier"
+  }
+}
+
+run "project_identity_admission_pairs" {
+  command = plan
+
+  override_resource {
+    target = module.build["manual"].module.image_builder_workflow.random_id.workflow_id
+    values = { hex = "build-manual-sa" }
+  }
+  override_resource {
+    target = module.build["build-only"].module.image_builder_workflow.random_id.workflow_id
+    values = { hex = "build-build-only-sa" }
+  }
+  override_resource {
+    target = module.build["deployed"].module.image_builder_workflow.random_id.workflow_id
+    values = { hex = "build-deployed-sa" }
+  }
+  override_resource {
+    target = module.rollout["deployed"].module.rollout_workflow.random_id.workflow_id
+    values = { hex = "rollout-deployed-sa" }
+  }
+  override_resource {
+    target = module.build_deploy["deployed"].random_id.workflow_id
+    values = { hex = "build-deploy-deployed-sa" }
+  }
+
+  assert {
+    condition = length(setsubtract([
+      { serviceAccount = "build-manual-sa", templatePrefix = "build-manual" },
+      { serviceAccount = "build-build-only-sa", templatePrefix = "build-build-only" },
+      { serviceAccount = "build-deployed-sa", templatePrefix = "build-deployed" },
+      { serviceAccount = "rollout-deployed-sa", templatePrefix = "rollout-deployed" },
+      { serviceAccount = "build-deployed-sa", templatePrefix = "build-deploy-deployed" },
+      { serviceAccount = "rollout-deployed-sa", templatePrefix = "build-deploy-deployed" },
+      { serviceAccount = "build-deploy-deployed-sa", templatePrefix = "build-deploy-deployed" },
+      ], jsondecode(one([
+        for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "pairs"
+    ])))) == 0
+    error_message = "Each project build, rollout and build-deploy ServiceAccount must be restricted to its own WorkflowTemplates, and build-deploy Workflows must be able to run the build and rollout pods"
+  }
+
+  assert {
+    condition     = strcontains(yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.validations[1].expression, "variables.pairs.exists(p, p.serviceAccount == a && o.name.startsWith(p.templatePrefix))")
+    error_message = "A pod of a ServiceAccount with several pairs must be admitted under a Workflow of any of its pairs"
+  }
+
+  assert {
+    condition = length(setsubtract(
+      concat([for build in module.build : build.scripts_config_map_name], [for rollout in module.rollout : rollout.scripts_config_map_name]),
+      flatten([for r in yamldecode(kubectl_manifest.identity_input_admission[0].yaml_body).spec.matchConstraints.resourceRules : r.resourceNames if contains(r.resources, "configmaps")]),
+    )) == 0
+    error_message = "Only the Terraform applier may change the script ConfigMaps mounted into project build and rollout pods"
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.build_deploy["deployed"].yaml_body).spec.podSpecPatch == local.executor_pod_spec_patch
+    error_message = "Push Workflows may set no podSpecPatch, so the build-deploy template must carry the executor patch"
+  }
+}
+
+run "deploy_sensors_start_only_their_templates" {
+  command = plan
+
+  variables {
+    trusted_build = {
+      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+      oidc_issuer_url   = "https://oidc.example"
+      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      images = {
+        app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] }
+      }
+    }
+  }
+
+  assert {
+    condition = length(setsubtract(
+      concat(
+        [for key, sensor in module.push_sensor : { creator = "system:serviceaccount:${var.namespace}:${sensor.service_account_name}", template = output.push_workflow_templates[key] }],
+        [for t in kubectl_manifest.trusted_build : { creator = "system:serviceaccount:${var.namespace}:${module.trusted_build_sensor[0].service_account_name}", template = t.name }],
+      ),
+      jsondecode(one([for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "deploySensors"])),
+    )) == 0
+    error_message = "Each push Sensor and the trusted-build Sensor must be limited to their own WorkflowTemplates"
+  }
+
+  assert {
+    condition = length([
+      for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.validations : v
+      if strcontains(v.expression, "s.creator == request.userInfo.username && s.template == object.spec.?workflowTemplateRef.?name.orValue('')")
+    ]) == 1
+    error_message = "The workflow identity policy must deny a deploy Sensor any other WorkflowTemplate"
   }
 }
 

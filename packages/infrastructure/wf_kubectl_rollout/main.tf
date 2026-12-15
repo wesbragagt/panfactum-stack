@@ -45,8 +45,6 @@ module "constants" {
   source = "../kube_constants"
 }
 
-
-# NOTE: wf_spec creates a random ServiceAccount per workflow, so the Role binds to the cicd namespace's ServiceAccount group.
 resource "kubernetes_role" "rollout" {
   metadata {
     name      = var.name
@@ -88,9 +86,9 @@ resource "kubernetes_role_binding" "rollout" {
   }
 
   subject {
-    kind      = "Group"
-    name      = "system:serviceaccounts:${var.workflow_service_account_namespace}"
-    api_group = "rbac.authorization.k8s.io"
+    kind      = "ServiceAccount"
+    name      = module.rollout_workflow.service_account_name
+    namespace = var.namespace
   }
 }
 
@@ -130,9 +128,9 @@ resource "kubernetes_role_binding" "rollout_init" {
   }
 
   subject {
-    kind      = "Group"
-    name      = "system:serviceaccounts:${var.workflow_service_account_namespace}"
-    api_group = "rbac.authorization.k8s.io"
+    kind      = "ServiceAccount"
+    name      = module.rollout_workflow.service_account_name
+    namespace = var.namespace
   }
 }
 

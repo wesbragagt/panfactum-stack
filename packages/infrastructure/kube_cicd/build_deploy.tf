@@ -7,12 +7,11 @@ module "rollout" {
   pull_through_cache_enabled = var.pull_through_cache_enabled
   oidc_provider              = var.oidc_provider
 
-  workflow_service_account_namespace = module.namespace.namespace
-  image_repository                   = "${module.ecr_repos.registry}/${module.ecr_repos.repos[each.value.build.image_repo].name}"
-  target_namespace                   = each.value.rollout.target_namespace
-  deployments                        = each.value.rollout.deployments
-  rollout_timeout_seconds            = each.value.rollout.rollout_timeout_seconds
-  init_jobs                          = each.value.rollout.init_jobs
+  image_repository        = "${module.ecr_repos.registry}/${module.ecr_repos.repos[each.value.build.image_repo].name}"
+  target_namespace        = each.value.rollout.target_namespace
+  deployments             = each.value.rollout.deployments
+  rollout_timeout_seconds = each.value.rollout.rollout_timeout_seconds
+  init_jobs               = each.value.rollout.init_jobs
   main_guard = {
     script                 = file("${path.module}/scripts/on-main.sh")
     code_repo              = local.code_repos[each.key]
@@ -68,6 +67,7 @@ resource "kubectl_manifest" "build_deploy" {
     spec = merge(each.value.workflow_spec, {
       # NOTE: Argo queues mutex waiters by priority then creation time, so rollouts apply in push order.
       synchronization = { mutex = { name = "build-deploy-${each.key}" } }
+      podSpecPatch    = local.executor_pod_spec_patch
     })
   })
 

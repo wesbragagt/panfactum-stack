@@ -63,6 +63,14 @@ locals {
     [for sa in kubernetes_service_account.tf_runner : { serviceAccount = sa.metadata[0].name, templatePrefix = "tf-apply-" }],
     [for sa in kubernetes_service_account.build_coordinator : { serviceAccount = sa.metadata[0].name, templatePrefix = "trusted-build-" }],
     [for sa in kubernetes_service_account.slack_approver : { serviceAccount = sa.metadata[0].name, templatePrefix = "slack-approver" }],
+    [for build in module.build : { serviceAccount = build.service_account_name, templatePrefix = build.name }],
+    [for rollout in module.rollout : { serviceAccount = rollout.service_account_name, templatePrefix = rollout.name }],
+    # NOTE: build-deploy runs the build and rollout templates through templateRef, so their pods also belong to
+    # build-deploy Workflows. A ServiceAccount with several pairs may run under a Workflow of any of them.
+    flatten([for key, build_deploy in module.build_deploy : [
+      for sa in [build_deploy.service_account_name, module.build[key].service_account_name, module.rollout[key].service_account_name] :
+      { serviceAccount = sa, templatePrefix = build_deploy.name }
+    ]]),
   )
 }
 
@@ -102,6 +110,15 @@ resource "kubectl_manifest" "workflow_identity_admission" {
           ))
         },
         {
+          name = "deploySensors"
+          # NOTE: a CEL map literal needs one value type, so each allowed template is its own string-valued entry.
+          expression = jsonencode(concat(
+            [for key, sensor in module.push_sensor : { creator = "system:serviceaccount:${module.namespace.namespace}:${sensor.service_account_name}", template = local.push_workflow_templates[key] }],
+            flatten([for sensor in module.trusted_build_sensor : [for t in kubectl_manifest.trusted_build : { creator = "system:serviceaccount:${module.namespace.namespace}:${sensor.service_account_name}", template = t.name }]]),
+            flatten([for sensor in module.slack_sensor : [for t in kubectl_manifest.slack_approver : { creator = "system:serviceaccount:${module.namespace.namespace}:${sensor.service_account_name}", template = t.name }]]),
+          ))
+        },
+        {
           name       = "workflowScopes"
           expression = "request.resource.resource != 'workflows' ? [] : [object.spec, object.spec.?templateDefaults.orValue({})] + object.spec.?templates.orValue([])"
         },
@@ -133,18 +150,30 @@ resource "kubectl_manifest" "workflow_identity_admission" {
         {
           expression        = <<-CEL
             request.resource.resource != 'pods' ||
-            variables.pairs.all(p,
-              !(object.spec.?serviceAccountName.orValue('') == p.serviceAccount || object.spec.?serviceAccount.orValue('') == p.serviceAccount) || (
+            [object.spec.?serviceAccountName.orValue(''), object.spec.?serviceAccount.orValue('')].all(a,
+              !variables.pairs.exists(p, p.serviceAccount == a) || (
                 request.?subResource.orValue('') == '' &&
                 request.userInfo.username == variables.controller &&
                 object.metadata.?ownerReferences.orValue([]).exists(o,
-                  o.apiVersion == 'argoproj.io/v1alpha1' && o.kind == 'Workflow' && o.?controller.orValue(false) && o.name.startsWith(p.templatePrefix)
+                  o.apiVersion == 'argoproj.io/v1alpha1' && o.kind == 'Workflow' && o.?controller.orValue(false) &&
+                  variables.pairs.exists(p, p.serviceAccount == a && o.name.startsWith(p.templatePrefix))
                 )
               )
             )
           CEL
           messageExpression = "'workflow identity rule: ' + variables.pairs.map(p, 'pods running as ' + p.serviceAccount + ' are created only by the Argo controller for a ' + p.templatePrefix + '* Workflow').join('; ')"
           message           = "workflow identity rule: identity pods are created only by the Argo controller for their WorkflowTemplate"
+        },
+        {
+          expression        = <<-CEL
+            request.resource.resource != 'workflows' ||
+            !variables.deploySensors.exists(s, s.creator == request.userInfo.username) || (
+              !object.spec.?workflowTemplateRef.?clusterScope.orValue(false) &&
+              variables.deploySensors.exists(s, s.creator == request.userInfo.username && s.template == object.spec.?workflowTemplateRef.?name.orValue(''))
+            )
+          CEL
+          messageExpression = "'deploy sensor rule: ' + variables.deploySensors.map(s, s.creator + ' may start WorkflowTemplate ' + s.template).join('; ') + '; no other'"
+          message           = "deploy sensor rule: a deploy Sensor may only start its own WorkflowTemplates"
         },
       ]
     }
@@ -183,11 +212,16 @@ resource "kubectl_manifest" "identity_input_admission" {
         resourceRules = [
           { apiGroups = ["argoproj.io"], apiVersions = ["v1alpha1"], operations = ["CREATE", "UPDATE", "DELETE"], resources = ["workflowtemplates", "sensors"] },
           {
-            apiGroups     = [""]
-            apiVersions   = ["v1"]
-            operations    = ["CREATE", "UPDATE", "DELETE"]
-            resources     = ["configmaps"]
-            resourceNames = concat(kubernetes_config_map.tf_apply_scripts[*].metadata[0].name, [kubernetes_config_map.scripts.metadata[0].name])
+            apiGroups   = [""]
+            apiVersions = ["v1"]
+            operations  = ["CREATE", "UPDATE", "DELETE"]
+            resources   = ["configmaps"]
+            resourceNames = concat(
+              kubernetes_config_map.tf_apply_scripts[*].metadata[0].name,
+              [kubernetes_config_map.scripts.metadata[0].name],
+              [for build in module.build : build.scripts_config_map_name],
+              [for rollout in module.rollout : rollout.scripts_config_map_name],
+            )
           },
           { apiGroups = [""], apiVersions = ["v1"], operations = ["CREATE", "UPDATE"], resources = ["secrets"] },
         ]
@@ -209,7 +243,7 @@ resource "kubectl_manifest" "identity_input_admission" {
               ].exists(v, v.contains(p.serviceAccount)))
             )))
           CEL
-          message    = "identity template rule: only the Terraform applier may create, change or delete WorkflowTemplates named ${join(" or ", [for p in local.workflow_identity_pairs : "${p.templatePrefix}*"])} or naming ${join(" or ", [for p in local.workflow_identity_pairs : p.serviceAccount])}"
+          message    = "identity template rule: only the Terraform applier may create, change or delete WorkflowTemplates named ${join(" or ", distinct([for p in local.workflow_identity_pairs : "${p.templatePrefix}*"]))} or naming ${join(" or ", distinct([for p in local.workflow_identity_pairs : p.serviceAccount]))}"
         },
         {
           expression = "request.resource.resource != 'sensors' || request.userInfo.username in [variables.applier, variables.eventsController]"
@@ -217,14 +251,14 @@ resource "kubectl_manifest" "identity_input_admission" {
         },
         {
           expression = "request.resource.resource != 'configmaps' || request.userInfo.username == variables.applier"
-          message    = "identity script rule: only the Terraform applier may create, change or delete the script ConfigMaps mounted into ${join(" or ", [for p in local.workflow_identity_pairs : p.serviceAccount])} pods"
+          message    = "identity script rule: only the Terraform applier may create, change or delete the script ConfigMaps mounted into ${join(" or ", distinct([for p in local.workflow_identity_pairs : p.serviceAccount]))} pods"
         },
         {
           expression = <<-CEL
             request.resource.resource != 'secrets' || object.?type.orValue('') != 'kubernetes.io/service-account-token' ||
             !variables.pairs.exists(p, object.metadata.?annotations[?'kubernetes.io/service-account.name'].orValue('') == p.serviceAccount)
           CEL
-          message    = "identity token rule: no one may create a token Secret for ${join(" or ", [for p in local.workflow_identity_pairs : p.serviceAccount])}"
+          message    = "identity token rule: no one may create a token Secret for ${join(" or ", distinct([for p in local.workflow_identity_pairs : p.serviceAccount]))}"
         },
       ]
     }
@@ -233,7 +267,7 @@ resource "kubectl_manifest" "identity_input_admission" {
   lifecycle {
     precondition {
       condition     = var.terraform_applier != null
-      error_message = "terraform_applier is required with deploys or trusted_build.builder, otherwise no one could update the identity WorkflowTemplates."
+      error_message = "terraform_applier is required with deploys, trusted_build.builder or projects, otherwise no one could update the identity WorkflowTemplates."
     }
   }
 }
