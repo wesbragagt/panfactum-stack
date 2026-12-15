@@ -10,15 +10,19 @@ module "event_bus" {
   kube_config_context                  = var.kube_config_context
 }
 
+# NOTE: webhook EventSources are active-active, so both replicas serve /github behind the
+# Service and one restart drops no deliveries (https://argoproj.github.io/argo-events/eventsources/ha/).
 # NOTE: no apiToken or githubApp, so Argo Events only verifies the HMAC secret and leaves
 # webhook registration to the GitHub App (argoproj/argo-events#3697).
 module "event_source" {
   source = "../kube_argo_event_source"
 
-  name                     = local.event_source_name
-  namespace                = module.namespace.namespace
-  vpa_enabled              = false
-  controller_nodes_enabled = false
+  name                                 = local.event_source_name
+  namespace                            = module.namespace.namespace
+  vpa_enabled                          = false
+  controller_nodes_enabled             = false
+  replicas                             = 2
+  instance_type_anti_affinity_required = false
 
   event_source_spec = {
     service = {

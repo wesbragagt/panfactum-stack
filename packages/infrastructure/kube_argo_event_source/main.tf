@@ -20,6 +20,39 @@ terraform {
 }
 
 locals {
+  event_source_spec = merge({
+    serviceAccountName = kubernetes_service_account.service_account.metadata[0].name
+
+    # Note: This is our custom enhancement to the CRD in order to get the VPA
+    # to work. See https://github.com/argoproj/argo-events/issues/3180
+    labelSelector = "eventsource-name=${var.name},owner-name=${var.name},controller=eventsource-controller"
+
+    replicas     = var.replicas
+    eventBusName = var.event_bus_name
+
+    template = {
+      metadata = {
+        labels = module.util.labels
+      }
+
+      serviceAccountName = kubernetes_service_account.service_account.metadata[0].name
+      tolerations        = module.util.tolerations
+      affinity           = module.util.affinity
+      schedulerName      = module.util.scheduler_name
+      container = {
+        resources = local.default_resources
+        securityContext = {
+          runAsUser              = 1000
+          runAsGroup             = 1000
+          runAsNonRoot           = true
+          readOnlyRootFilesystem = true
+          drop                   = ["ALL"]
+        }
+      }
+    }
+
+  }, var.event_source_spec)
+
   default_resources = {
     requests = {
       memory = "100Mi"
@@ -73,38 +106,7 @@ resource "kubectl_manifest" "event_source" {
       namespace = var.namespace
       labels    = module.util.labels
     }
-    spec = merge({
-      serviceAccountName = kubernetes_service_account.service_account.metadata[0].name
-
-      # Note: This is our custom enhancement to the CRD in order to get the VPA
-      # to work. See https://github.com/argoproj/argo-events/issues/3180
-      labelSelector = "eventsource-name=${var.name},owner-name=${var.name},controller=eventsource-controller"
-
-      replicas     = var.replicas
-      eventBusName = var.event_bus_name
-
-      template = {
-        metadata = {
-          labels = module.util.labels
-        }
-
-        serviceAccountName = kubernetes_service_account.service_account.metadata[0].name
-        tolerations        = module.util.tolerations
-        affinity           = module.util.affinity
-        schedulerName      = module.util.scheduler_name
-        container = {
-          resources = local.default_resources
-          securityContext = {
-            runAsUser              = 1000
-            runAsGroup             = 1000
-            runAsNonRoot           = true
-            readOnlyRootFilesystem = true
-            drop                   = ["ALL"]
-          }
-        }
-      }
-
-    }, var.event_source_spec)
+    spec = local.event_source_spec
   })
 
   wait_for {

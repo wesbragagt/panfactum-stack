@@ -580,3 +580,17 @@ run "pr_job_egress_excludes_internal_ranges" {
     error_message = "Only TCP 443 may be allowed to public addresses"
   }
 }
+
+run "github_event_source_runs_two_replicas_on_separate_hosts" {
+  command = plan
+
+  assert {
+    condition     = module.event_source.spec.replicas == 2
+    error_message = "The github EventSource must run 2 replicas so one restart drops no webhooks"
+  }
+
+  assert {
+    condition     = length(module.event_source.spec.template.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution) > 0
+    error_message = "The replicas must not share a host"
+  }
+}
