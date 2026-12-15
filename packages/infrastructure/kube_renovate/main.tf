@@ -37,6 +37,11 @@ resource "kubernetes_config_map" "renovate" {
         minimumReleaseAge = "3 days"
         packageRules      = [{ matchUpdateTypes = ["minor", "patch", "pin", "digest"], automerge = true }]
       }
+      security = {
+        extends = ["security:only-security-updates"]
+        # NOTE: the preset disables every update except vulnerability fixes; this re-enables patch updates.
+        packageRules = [{ matchUpdateTypes = ["patch"], enabled = true }]
+      }
       aggressive = {
         extends      = ["config:recommended", "group:allNonMajor"]
         packageRules = [{ matchUpdateTypes = ["minor", "patch", "pin", "digest"], automerge = true }]

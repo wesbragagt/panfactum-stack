@@ -55,3 +55,15 @@ run "aggressive_groups_non_major" {
     error_message = "aggressive must group non-major updates"
   }
 }
+
+run "security_reenables_patch_updates" {
+  command = plan
+  variables {
+    repositories = ["wesbragagt/homelab"]
+    preset       = "security"
+  }
+  assert {
+    condition     = contains(jsondecode(kubernetes_config_map.renovate.data["config.json"]).extends, "security:only-security-updates") && jsondecode(kubernetes_config_map.renovate.data["config.json"]).packageRules[0].enabled
+    error_message = "security must extend only-security-updates and re-enable patch updates"
+  }
+}

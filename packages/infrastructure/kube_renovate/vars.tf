@@ -14,13 +14,13 @@ variable "repositories" {
 }
 
 variable "preset" {
-  description = "Update policy: conservative (weekly PRs, no automerge), balanced (automerge minor and patch after 3 days and passing checks) or aggressive (one grouped non-major PR, automerged on passing checks)"
+  description = "Update policy: conservative (weekly PRs, no automerge), security (patch updates and vulnerability fixes only, no automerge), balanced (automerge minor and patch after 3 days and passing checks) or aggressive (one grouped non-major PR, automerged on passing checks)"
   type        = string
   default     = "conservative"
 
   validation {
-    condition     = contains(["conservative", "balanced", "aggressive"], var.preset)
-    error_message = "preset must be conservative, balanced or aggressive."
+    condition     = contains(["conservative", "security", "balanced", "aggressive"], var.preset)
+    error_message = "preset must be conservative, security, balanced or aggressive."
   }
 }
 
