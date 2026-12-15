@@ -46,7 +46,7 @@ export function toDiff(plan) {
 const duration = (ms) => ms >= 60000 ? `${Math.floor(ms / 60000)}m ${Math.round(ms % 60000 / 1000)}s` : `${Math.round(ms / 1000)}s`;
 const fence = "```";
 
-export function renderPlan({ key, dir, sha, detailsUrl, summary, plan, changes, durationMs, error, limit = MAX_CHARS }) {
+export function renderPlan({ key, dir, sha, detailsUrl, summary, plan, changes, durationMs, error, localSource, limit = MAX_CHARS }) {
   const failed = error !== undefined;
   const noChanges = !failed && summary === "No changes.";
   const status = failed ? "Plan failed" : noChanges ? "No changes" : "Plan successful";
@@ -59,6 +59,7 @@ export function renderPlan({ key, dir, sha, detailsUrl, summary, plan, changes, 
     planMarker(key),
     "### Terraform plan",
     `\`${key}\`${dir ? ` · \`${dir}\`` : ""}`,
+    ...(localSource ? ["Planned with pull request module source, so the plan also shows any difference between the pinned pf_stack_version and the pull request's Panfactum modules."] : []),
     [`**${status}**`, !failed && !noChanges && summary?.slice(0, 300).replace(/[\r\n`*]/g, " ")].filter(Boolean).join(" · "),
     ...(showRows ? [
       "| 🟢 To create | 🟠 To update | 🔴 To destroy | 🟣 To replace |\n|:-:|:-:|:-:|:-:|\n" +

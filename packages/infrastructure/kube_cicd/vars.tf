@@ -194,7 +194,7 @@ variable "repo_url" {
 }
 
 variable "deploys" {
-  description = "Terragrunt modules applied through approval workflows. Each key creates WorkflowTemplate tf-apply-<key> that plans tf_apply_dir (relative to the repository root), suspends for approval and applies the saved plan. A non-empty map creates the shared tf-runner identity. pr_plan = true on an entry also creates WorkflowTemplate tf-plan-<key>, which plans pull request code as the read-only tf-planner identity for a `plan: <key>` job in .argo/workflows."
+  description = "Terragrunt modules applied through approval workflows. Each key creates WorkflowTemplate tf-apply-<key> that plans tf_apply_dir (relative to the repository root), suspends for approval and applies the saved plan. A non-empty map creates the shared tf-runner identity. pr_plan = true on an entry also creates WorkflowTemplate tf-plan-<key>, which plans pull request code as the read-only tf-planner identity for a `plan: <key>` job in .argo/workflows, or for a `plan: changed` job when the pull request changes tf_apply_dir or its Panfactum module."
   default     = {}
   type = map(object({
     tf_apply_dir    = string
@@ -217,6 +217,12 @@ variable "deploys" {
   validation {
     condition     = alltrue([for key, deploy in var.deploys : length(key) <= 34 if deploy.pr_plan])
     error_message = "Each deploys key with pr_plan must be at most 34 characters."
+  }
+
+  # NOTE: a workflow file job `plan: changed` selects deploys by changed files, so no pr_plan deploy may use that key.
+  validation {
+    condition     = !try(var.deploys["changed"].pr_plan, false)
+    error_message = "A deploys key with pr_plan must not be \"changed\", which .argo/workflows plan jobs use to plan the deploys a pull request affects."
   }
 
   # NOTE: the directories become IAM resource ARNs, so wildcards and ".." segments would widen what the planner can read.

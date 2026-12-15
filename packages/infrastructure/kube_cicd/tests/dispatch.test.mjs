@@ -72,6 +72,15 @@ async function mock() {
     if (path.endsWith("/pulls/7")) return Response.json({
       head: { sha: scenario === "pr-sync-stale" ? "b".repeat(40) : sha }, author_association: scenario === "pr-plan-member" ? "MEMBER" : "OWNER",
     });
+    if (path.endsWith("/pulls/7/files")) return Response.json(({
+      "pr-plan-changed": ["environments/homelab/us-east-2/aws_ecr_repos/module.yaml", "environments/homelab/us-east-2/aws_ecr_rustybouncer/module.yaml", "environments/homelab/us-east-2/aws_vpc/module.yaml"],
+      "pr-plan-changed-source": ["forks/panfactum/packages/infrastructure/aws_ecr_repos/README.md"],
+      "pr-plan-changed-both": ["forks/panfactum/packages/infrastructure/aws_ecr_repos/README.md", "environments/homelab/us-east-2/aws_ecr_repos/module.yaml"],
+    }[scenario] ?? ["README.md"]).map((filename) => ({ filename })));
+    if (/\/contents\/(?!\.argo\/)/.test(path)) {
+      const yaml = { "environments/homelab/us-east-2/aws_ecr_rustybouncer/module.yaml": "module: aws_ecr_repos\n", "environments/global.yaml": "x: 1\n" }[path.split("/contents/")[1]];
+      return yaml ? Response.json({ content: Buffer.from(yaml).toString("base64") }) : new Response(null, { status: 404 });
+    }
     if (path.includes("/compare/")) return Response.json({ files: [{ filename: "README.md" }] });
     if (path.endsWith("/contents/.argo/workflows")) return Response.json([{ type: "file", name: file.split("/").pop(), path: file }]);
     if (path.endsWith("/contents/" + file)) return Response.json({ content: Buffer.from(source).toString("base64") });
@@ -102,7 +111,9 @@ function dispatch(scenario) {
     encoding: "utf8",
     env: {
       ...process.env,
-      SCENARIO: scenario, SOURCE: JSON.stringify(scenario.startsWith("pr-plan") ? {
+      SCENARIO: scenario, SOURCE: JSON.stringify(scenario.startsWith("pr-plan-changed") ? {
+        name: "pr-tests", on: { pull_request: {} }, jobs: { tf: { plan: "changed" }, ...(scenario === "pr-plan-changed-both" ? { ecr: { plan: "aws-ecr-repos" } } : {}) },
+      } : scenario.startsWith("pr-plan") ? {
         name: "pr-tests", on: { pull_request: {} },
         jobs: { ...(scenario === "pr-plan-only" ? {} : { test: source.jobs.test }), ecr: { plan: scenario === "pr-plan-unknown" ? "other" : "aws-ecr-repos" } },
       } : scenario === "push-tagged" ? taggedSource : scenario.startsWith("fail") ? { name: "pr-tests", on: { pull_request: { paths: ["x/**"] } }, jobs: { test: source.jobs.test } } : scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
@@ -119,7 +130,10 @@ function dispatch(scenario) {
       BEFORE_SHA: scenario === "path" ? "b".repeat(40) : "0".repeat(40),
       ARGO_URL: "https://argo.example", NAMESPACE: "cicd", CHECK_RUN_ID: "123", SENDER: "actor", GITHUB_APP_ID: "1",
       FILES_OVERRIDE: "",
-      PR_PLANS: JSON.stringify({ repository: scenario === "pr-plan-otherrepo" ? "owner/infra" : "Owner/Repo", keys: ["aws-ecr-repos"] }),
+      PR_PLANS: JSON.stringify({ repository: scenario === "pr-plan-otherrepo" ? "owner/infra" : "Owner/Repo", stack_path: "forks/panfactum", deploys: {
+        "aws-ecr-repos": "environments/homelab/us-east-2/aws_ecr_repos",
+        ...(scenario.startsWith("pr-plan-changed") ? { "aws-ecr-rustybouncer": "environments/homelab/us-east-2/aws_ecr_rustybouncer" } : {}),
+      } }),
       NODE_IMAGE: pinned("node"), DOCKER_CLI_IMAGE: pinned("docker-cli"), DOCKER_DAEMON_IMAGE: pinned("docker-dind"),
       REPORT_SERVICE_ACCOUNT: "report", DOCKER_COORDINATOR_ACCOUNT: "docker-coordinator", DOCKER_NAMESPACE: "docker",
     },
@@ -372,7 +386,7 @@ test("an OWNER pull request plan job gets its own tf-plan Workflow and terraform
     assert.equal(plan.details_url, `https://argo.example/workflows/cicd/${workflow.metadata.name}`, scenario);
     assert.deepEqual(workflow.spec, {
       workflowTemplateRef: { name: "tf-plan-aws-ecr-repos" },
-      arguments: { parameters: [{ name: "git_sha", value: sha }, { name: "check_run_id", value: "456" }] },
+      arguments: { parameters: [{ name: "git_sha", value: sha }, { name: "check_run_id", value: "456" }, { name: "local_source", value: "false" }] },
     }, scenario);
     assert.equal(workflow.metadata.labels["cicd.homelab/pr"], undefined, scenario);
     assert.equal(workflow.metadata.labels["cicd.homelab/file-hash"], undefined, scenario);
@@ -402,4 +416,27 @@ test("a plan job for a key without pr_plan, or in another repository, fails vali
     assert.deepEqual(checks.map(({ name, conclusion }) => [name, conclusion]), [["argo / config", "failure"]], scenario);
     assert.match(checks[0].output.summary, /jobs\.ecr\.plan: .* is not a deploy with pr_plan/, scenario);
   }
+});
+
+const plannedOf = (output) => Object.fromEntries(workflowsOf(output).filter(({ metadata }) => metadata.name.startsWith("tf-plan-"))
+  .map(({ spec }) => [spec.workflowTemplateRef.name, spec.arguments.parameters.find(({ name }) => name === "local_source").value]));
+const planChecksOf = (output) => checksOf(output).filter(({ name }) => name.startsWith("terraform / ")).map(({ name }) => name).sort();
+
+test("plan: changed gives each affected pr_plan deploy its own check and tf-plan Workflow and ignores other deploys", () => {
+  const output = dispatch("pr-plan-changed");
+  assert.deepEqual(plannedOf(output), { "tf-plan-aws-ecr-repos": "false", "tf-plan-aws-ecr-rustybouncer": "false" });
+  assert.deepEqual(planChecksOf(output), ["terraform / aws-ecr-repos", "terraform / aws-ecr-rustybouncer"]);
+  for (const { metadata } of workflowsOf(output)) assert.match(metadata.name, /^tf-plan-aws-ecr-(repos|rustybouncer)-[a-f0-9]{7}-[a-f0-9]{12}$/);
+  assert.doesNotMatch(output, /aws-vpc|aws_vpc/);
+});
+
+test("plan: changed plans every deploy of a changed Panfactum module with the pull request module source", () => {
+  assert.deepEqual(plannedOf(dispatch("pr-plan-changed-source")), { "tf-plan-aws-ecr-repos": "true", "tf-plan-aws-ecr-rustybouncer": "true" });
+  assert.deepEqual(plannedOf(dispatch("pr-plan-changed-both")), { "tf-plan-aws-ecr-repos": "true", "tf-plan-aws-ecr-rustybouncer": "true" },
+    "an explicit plan of the same key adds no second Workflow and keeps the module source");
+});
+
+test("plan: changed on a pull request that touches no pr_plan deploy starts no Workflow and posts no check", () => {
+  const output = dispatch("pr-plan-changed-none");
+  assert.doesNotMatch(output, /^(WORKFLOW|CHECK) /m);
 });

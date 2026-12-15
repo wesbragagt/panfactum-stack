@@ -76,7 +76,10 @@ function isStringList(v) {
   return Array.isArray(v) && v.every((s) => typeof s === "string");
 }
 
+export const CHANGED_PLAN = "changed";
+
 // NOTE: planKeys are the deploy keys with pr_plan; a plan job becomes its own tf-plan-<key> Workflow, so it takes no other keys.
+// `plan: changed` expands in dispatch to the pr_plan deploys that the pull request affects.
 export function validateWorkflow(doc, planKeys = []) {
   const errors = [];
   const planned = new Set();
@@ -118,8 +121,9 @@ export function validateWorkflow(doc, planKeys = []) {
     }
     if (Object.hasOwn(job, "plan")) {
       unknownKeys(job, ["plan"], where, errors);
-      if (!planKeys.includes(job.plan)) {
-        errors.push(`${where}.plan: ${JSON.stringify(job.plan)} is not a deploy with pr_plan; allowed: ${planKeys.join(", ") || "none"}`);
+      const allowed = planKeys.length ? [CHANGED_PLAN, ...planKeys] : [];
+      if (!allowed.includes(job.plan)) {
+        errors.push(`${where}.plan: ${JSON.stringify(job.plan)} is not a deploy with pr_plan; allowed: ${allowed.join(", ") || "none"}`);
       } else if (planned.has(job.plan)) {
         errors.push(`${where}.plan: "${job.plan}" is planned by another job in this file`);
       }
@@ -194,4 +198,36 @@ export async function matchesWorkflow(doc, event, changed) {
     if (files && !anyMatch(filter.paths, files)) return false;
   }
   return true;
+}
+
+// NOTE: mirrors environments/panfactum.hcl: module = vars.module or the directory name, where vars merges the nearest
+// global.yaml, environment.yaml and region.yaml above the directory (Terragrunt find_in_parent_folders) and its module.yaml.
+async function moduleOf(dir, readYaml) {
+  const parts = dir.split("/");
+  const parents = parts.slice(0, -1).map((_, i) => parts.slice(0, parts.length - 1 - i).join("/")).concat("");
+  const vars = {};
+  for (const name of ["global.yaml", "environment.yaml", "region.yaml"]) {
+    for (const parent of parents) {
+      const found = await readYaml(parent ? `${parent}/${name}` : name);
+      if (found !== null) {
+        Object.assign(vars, found);
+        break;
+      }
+    }
+  }
+  Object.assign(vars, await readYaml(`${dir}/module.yaml`) ?? {});
+  return typeof vars.module === "string" ? vars.module : parts.at(-1);
+}
+
+// NOTE: readYaml(path) returns null for a missing file and a mapping, possibly empty, for an existing one.
+// Returns [key, localSource] for each deploy whose directory changed (localSource false) or whose Panfactum module changed under stackPath (true).
+export async function changedPlans({ deploys, files, stackPath, readYaml }) {
+  const prefix = `${stackPath}/packages/infrastructure/`;
+  const modules = new Set(files.filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length).split("/")[0]));
+  const plans = [];
+  for (const [key, dir] of Object.entries(deploys)) {
+    const localSource = modules.size > 0 && modules.has(await moduleOf(dir, readYaml));
+    if (localSource || files.some((f) => f.startsWith(`${dir}/`))) plans.push([key, localSource]);
+  }
+  return plans;
 }

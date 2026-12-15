@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { matchesWorkflow, resolveBuildPaths, validateWorkflow } from "../scripts/workflow-contract.mjs";
+import { changedPlans, matchesWorkflow, resolveBuildPaths, validateWorkflow } from "../scripts/workflow-contract.mjs";
 
 const build = {
   context: "apps/go-crud",
@@ -83,6 +83,8 @@ test("a plan job names one pr_plan deploy, takes no other keys and runs only on 
   const keys = ["aws-ecr-repos"];
   const errors = (doc, allowed = keys) => validateWorkflow(doc, allowed).join("\n");
   assert.deepEqual(validateWorkflow(pr, keys), []);
+  assert.deepEqual(validateWorkflow({ ...pr, jobs: { tf: { plan: "changed" } } }, keys), []);
+  assert.match(errors({ ...pr, jobs: { tf: { plan: "changed" } } }, []), /^jobs\.tf\.plan: "changed" is not a deploy with pr_plan; allowed: none$/);
   assert.match(errors(pr, []), /^jobs\.ecr\.plan: "aws-ecr-repos" is not a deploy with pr_plan; allowed: none$/);
   assert.match(errors({ ...pr, jobs: { ecr: { plan: "other" } } }), /^jobs\.ecr\.plan: "other" is not a deploy with pr_plan/);
   assert.match(errors({ ...pr, jobs: { ecr: { plan: "aws-ecr-repos", image: "alpine" } } }), /^jobs\.ecr: unknown key "image"$/);
@@ -91,4 +93,51 @@ test("a plan job names one pr_plan deploy, takes no other keys and runs only on 
   assert.match(errors({ ...pr, jobs: { a: { plan: "aws-ecr-repos" }, b: { plan: "aws-ecr-repos" } } }), /^jobs\.b\.plan: .*another job/);
   assert.match(errors({ ...pr, jobs: { ecr: { plan: "aws-ecr-repos" }, t: { needs: ["ecr"], image: "alpine", steps: [{ run: "true" }] } } }),
     /^jobs\.t\.needs: "ecr" is a plan job/);
+});
+
+const repoFiles = {
+  "environments/global.yaml": {},
+  "environments/prod/environment.yaml": {},
+  "environments/prod/us-east-2/region.yaml": {},
+  "environments/prod/us-east-2/ecr/module.yaml": {},
+  "environments/prod/us-east-2/ecr_extra/module.yaml": { module: "aws_ecr_repos" },
+  "environments/prod/us-east-2/vpc/module.yaml": { module: "aws_ecr_repos" },
+  "environments/prod/us-east-2/region_module/module.yaml": {},
+};
+const deploys = {
+  "ecr": "environments/prod/us-east-2/ecr",
+  "ecr-extra": "environments/prod/us-east-2/ecr_extra",
+};
+const plansFor = (files, files_ = repoFiles, chosen = deploys) => changedPlans({
+  deploys: chosen, files, stackPath: "forks/panfactum", readYaml: async (path) => files_[path] ?? null,
+});
+
+test("plan: changed selects a pr_plan deploy whose tf_apply_dir changed, without the PR module source", async () => {
+  assert.deepEqual(await plansFor(["environments/prod/us-east-2/ecr/module.yaml"]), [["ecr", false]]);
+  assert.deepEqual(await plansFor(["environments/prod/us-east-2/ecr_more/module.yaml", "environments/prod/us-east-2/ecr"]), []);
+});
+
+test("plan: changed selects every deploy whose Panfactum module changed, with the PR module source", async () => {
+  const files = ["forks/panfactum/packages/infrastructure/aws_ecr_repos/README.md"];
+  assert.deepEqual(await plansFor(files, { ...repoFiles, "environments/prod/us-east-2/ecr/module.yaml": { module: "aws_ecr_repos" } }), [["ecr", true], ["ecr-extra", true]]);
+  assert.deepEqual(await plansFor(files), [["ecr-extra", true]], "the directory name is the module only without a module key");
+  assert.deepEqual(await plansFor(["forks/panfactum/packages/infrastructure/ecr/main.tf"]), [["ecr", true]]);
+  assert.deepEqual(await plansFor(["forks/panfactum/packages/infrastructure/aws_ecr_repos_v2/main.tf", "forks/other/packages/infrastructure/aws_ecr_repos/main.tf"]), []);
+});
+
+test("plan: changed reads module from the nearest parent YAML and lets module.yaml win, as panfactum.hcl does", async () => {
+  const files = ["forks/panfactum/packages/infrastructure/kube_x/main.tf"];
+  const only = { r: "environments/prod/us-east-2/region_module" };
+  assert.deepEqual(await plansFor(files, { ...repoFiles, "environments/prod/us-east-2/region.yaml": { module: "kube_x" } }, only), [["r", true]]);
+  assert.deepEqual(await plansFor(files, { ...repoFiles, "environments/prod/us-east-2/region.yaml": {}, "environments/global.yaml": { module: "kube_x" } }, only), [["r", true]]);
+  assert.deepEqual(await plansFor(files, { ...repoFiles, "environments/prod/environment.yaml": { module: "kube_y" }, "environments/environment.yaml": { module: "kube_x" } }, only), [],
+    "the nearest environment.yaml wins");
+  assert.deepEqual(await plansFor(files, { ...repoFiles, "environments/prod/us-east-2/region_module/region.yaml": { module: "kube_x" } }, only), [],
+    "Terragrunt starts the parent search above the module directory");
+  assert.deepEqual(await plansFor(files, { ...repoFiles, "environments/global.yaml": { module: "kube_x" }, "environments/prod/us-east-2/region_module/module.yaml": { module: "kube_y" } }, only), []);
+});
+
+test("plan: changed selects nothing when the pull request touches no pr_plan deploy", async () => {
+  assert.deepEqual(await plansFor(["README.md", "environments/prod/us-east-2/vpc/terragrunt.hcl"]), []);
+  assert.deepEqual(await plansFor([]), []);
 });

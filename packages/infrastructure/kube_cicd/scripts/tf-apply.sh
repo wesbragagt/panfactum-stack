@@ -45,6 +45,13 @@ if [[ $1 == apply ]]; then
   exec terragrunt apply -no-color --non-interactive /work/tfplan
 fi
 
+# NOTE: panfactum.hcl merges module.user.yaml over module.yaml, so local_source plans source Panfactum modules from the clone.
+# Those modules can pin newer providers than the caller's lock file, so init may upgrade the clone's lock file.
+if [[ ${LOCAL_SOURCE:-} == true ]]; then
+  printf 'pf_stack_version: local\npf_stack_local_path: %s\n' "${PF_STACK_LOCAL_PATH:?}" >module.user.yaml
+  export TF_CLI_ARGS_init=-upgrade
+fi
+
 set +e
 terragrunt plan -detailed-exitcode -lock=false -no-color --non-interactive -out=/work/tfplan 2>&1 | tee /tmp/plan.log
 code=${PIPESTATUS[0]}

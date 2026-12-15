@@ -152,7 +152,7 @@ for (const [job, id] of jobs) {
     const planned = await rawJobLog(job).catch(() => undefined);
     const markdown = renderPlan({
       key: planKey, sha: process.env.GITHUB_SHA, detailsUrl: process.env.DETAILS_URL, summary,
-      dir: process.env.PLAN_DIR, plan: planned && extractBlock(planned, "plan"),
+      dir: process.env.PLAN_DIR, localSource: process.env.LOCAL_SOURCE === "true", plan: planned && extractBlock(planned, "plan"),
       changes: planned && parseChanges(extractBlock(planned, "changes") ?? ""),
       durationMs: node?.startedAt && node.finishedAt ? Date.parse(node.finishedAt) - Date.parse(node.startedAt) : undefined, error: conclusion === "failure" ? errorTail(planned ?? node?.message ?? "") : undefined,
     });

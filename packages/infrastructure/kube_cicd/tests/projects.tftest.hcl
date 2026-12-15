@@ -584,6 +584,17 @@ run "tf_planner_reads_only_listed_state" {
   }
 }
 
+run "rejects_pr_plan_key_changed" {
+  command = plan
+
+  variables {
+    deploys  = { changed = { tf_apply_dir = "environments/prod/changed", pr_plan = true } }
+    tf_state = { bucket = "tf-state", repo_name = "repo" }
+  }
+
+  expect_failures = [var.deploys]
+}
+
 run "tf_planner_state_dirs_are_validated" {
   command = plan
 
@@ -685,11 +696,10 @@ run "tf_plan_template_per_pr_plan_deploy" {
   }
 
   assert {
-    condition = jsondecode(one([for e in yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].container.env : e.value if e.name == "PR_PLANS"])) == {
-      repository = "owner/infra"
-      keys       = ["other"]
-    }
-    error_message = "Dispatch may accept plan jobs only for pr_plan deploys of the repository that tf-plan templates clone"
+    condition = [for p in [jsondecode(one([for e in yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].container.env : e.value if e.name == "PR_PLANS"]))] : [p.repository, p.deploys]][0] == [
+      "owner/infra", { other = "environments/prod/us-east-2/Other_Dir" },
+    ]
+    error_message = "Dispatch may accept and select plan jobs only for pr_plan deploys of the repository that tf-plan templates clone"
   }
 }
 

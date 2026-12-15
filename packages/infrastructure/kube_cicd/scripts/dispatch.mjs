@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { repoToken, request } from "./github.mjs";
 import { parse } from "./yaml.mjs";
-import { DISPATCH_TAGS, findTemplateTags, isCommitSha, matchesWorkflow, validateWorkflow } from "./workflow-contract.mjs";
+import { CHANGED_PLAN, DISPATCH_TAGS, changedPlans, findTemplateTags, isCommitSha, matchesWorkflow, validateWorkflow } from "./workflow-contract.mjs";
 
 const env = process.env;
 const repo = env.REPO;
@@ -20,7 +20,8 @@ const decodeBase64 = (value) => Buffer.from(value ?? "", "base64").toString("utf
 const gh = (path, options = {}) => request(path, { token, ...options });
 // NOTE: tf-plan-<key> clones the module's repo_url, so plan jobs are valid only in workflow files of that repository.
 const prPlans = JSON.parse(env.PR_PLANS || "{}");
-const planKeys = prPlans.repository?.toLowerCase() === repo?.toLowerCase() ? prPlans.keys ?? [] : [];
+const planDeploys = prPlans.repository?.toLowerCase() === repo?.toLowerCase() ? prPlans.deploys ?? {} : {};
+const planKeys = Object.keys(planDeploys);
 
 try {
   if (env.DELIVERY && !retryable) throw new Error("The delivery ID is not a UUID");
@@ -119,6 +120,25 @@ try {
       files.push({ path: entry.path, text: Buffer.from(blob.content, "base64").toString("utf8") });
     }
     return files;
+  }
+
+  const yamlFiles = new Map();
+  async function readYaml(path) {
+    if (!yamlFiles.has(path)) {
+      const sourcePath = path.split("/").map(encodeURIComponent).join("/");
+      const response = await request(`/repos/${repo}/contents/${sourcePath}?ref=${event.sha}`, { token, raw: true });
+      if (!response.ok && response.status !== 404) throw new Error(`read ${path}: ${response.status}`);
+      let vars = null;
+      if (response.ok) {
+        // NOTE: panfactum.hcl wraps yamldecode in try(), so an unreadable or non-mapping file contributes no vars.
+        try {
+          vars = parse(Buffer.from((await response.json()).content ?? "", "base64").toString("utf8"));
+        } catch {}
+        vars = vars !== null && typeof vars === "object" && !Array.isArray(vars) ? vars : {};
+      }
+      yamlFiles.set(path, vars);
+    }
+    return yamlFiles.get(path);
   }
 
   const checkRun = (body) => gh(`/repos/${repo}/check-runs`, { method: "POST", body: { head_sha: event.sha, ...body } });
@@ -332,12 +352,19 @@ try {
   // NOTE: the plan Workflow is only a WorkflowTemplate reference, the one shape the workflow-identities policy admits from cicd-dispatch.
   // It carries no pr or file-hash label, so stopSuperseded never selects it; the dispatch-updates policy would deny that Stop.
   async function submitPlans(plans, path, suffix, origin, named) {
-    for (const [job, key] of plans) {
-      const check = `terraform / ${key}`;
+    const selected = new Map();
+    for (const [job, plan] of plans) {
       if (event.name !== "pull_request") {
         console.log(`${path}: ${job} plans only pull requests`);
         continue;
       }
+      const keys = plan !== CHANGED_PLAN ? [[plan, false]] :
+        await changedPlans({ deploys: planDeploys, files: await changed(), stackPath: prPlans.stack_path, readYaml });
+      if (!keys.length) console.log(`${path}: ${job} affects no deploy with pr_plan`);
+      for (const [key, localSource] of keys) selected.set(key, { job, localSource: localSource || Boolean(selected.get(key)?.localSource) });
+    }
+    for (const [key, { job, localSource }] of selected) {
+      const check = `terraform / ${key}`;
       const author = (await pullRequest(event.pr)).author_association;
       if (author !== "OWNER") {
         await checkRun({
@@ -365,7 +392,9 @@ try {
         metadata: { name, namespace: env.NAMESPACE, labels, annotations: { "cicd.homelab/file": path } },
         spec: {
           workflowTemplateRef: { name: `tf-plan-${key}` },
-          arguments: { parameters: [{ name: "git_sha", value: event.sha }, { name: "check_run_id", value: String(run.id) }] },
+          arguments: { parameters: [
+            { name: "git_sha", value: event.sha }, { name: "check_run_id", value: String(run.id) }, { name: "local_source", value: String(localSource) },
+          ] },
         },
       };
       try {

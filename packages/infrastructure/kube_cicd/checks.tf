@@ -265,7 +265,11 @@ resource "kubectl_manifest" "dispatch_template" {
               DOCKER_DAEMON_IMAGE        = local.docker_daemon_image
               DISPATCH_ATTEMPT           = "{{retries}}"
               DISPATCH_RETRY_LIMIT       = tostring(local.dispatch_retry_limit)
-              PR_PLANS                   = jsonencode({ repository = local.infra_repository, keys = keys(kubectl_manifest.tf_plan) })
+              PR_PLANS = jsonencode({
+                repository = local.infra_repository
+                deploys    = { for key in keys(kubectl_manifest.tf_plan) : key => var.deploys[key].tf_apply_dir }
+                stack_path = local.pr_plan_stack_path
+              })
             } : { name = name, value = value }],
           )
           volumeMounts = [{ name = "scripts", mountPath = "/scripts" }]

@@ -97,3 +97,9 @@ test("upsertComment creates the comment when none matches, and ignores other key
   assert.match(await upsertComment(args), /issuecomment-new$/);
   assert.deepEqual(calls.filter((c) => !c.startsWith("GET")), ["POST /repos/o/r/issues/1/comments"]);
 });
+
+test("a source-change plan says it used the pull request module source; other plans do not", () => {
+  const summary = "No changes.";
+  assert.match(renderPlan({ ...base, summary, localSource: true }), /\n\nPlanned with pull request module source, so the plan also shows any difference between the pinned pf_stack_version/);
+  assert.doesNotMatch(renderPlan({ ...base, summary }), /pull request module source/);
+});

@@ -74,6 +74,7 @@ GITHUB="$(sa github-sensor)"
 TRUSTED_SENSOR="$(sa trusted-build-sensor)"
 
 check admit "$DISPATCH" "cicd-dispatch -> $TF_PLAN ref" "$(ref_wf "$TF_PLAN")"
+check admit "$DISPATCH" "cicd-dispatch -> $TF_PLAN ref with local_source" "$(ref_wf "$TF_PLAN" ',"arguments":{"parameters":[{"name":"git_sha","value":"'"$(printf 'a%.0s' $(seq 40))"'"},{"name":"check_run_id","value":"1"},{"name":"local_source","value":"true"}]}')"
 check deny  "$DISPATCH" "cicd-dispatch -> $TF_APPLY ref" "$(ref_wf "$TF_APPLY")"
 check deny  "$DISPATCH" "cicd-dispatch -> $TRUSTED ref" "$(ref_wf "$TRUSTED")"
 check deny  "$DISPATCH" "cicd-dispatch -> inline Workflow as tf-runner" "$(inline_wf tf-runner)"

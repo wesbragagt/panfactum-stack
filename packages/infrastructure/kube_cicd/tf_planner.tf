@@ -1,5 +1,7 @@
 locals {
   tf_planner_enabled = anytrue([for deploy in values(var.deploys) : deploy.pr_plan])
+  # NOTE: the repository path of the Panfactum fork whose packages/infrastructure modules a source-change plan uses.
+  pr_plan_stack_path = "forks/panfactum"
   tf_planner_container = merge(local.tf_runner_container, {
     env = [for e in local.tf_runner_container.env : merge(e, lookup({
       VAULT_ROLE      = { value = one(vault_kubernetes_auth_backend_role.tf_planner[*].role_name) }
@@ -180,6 +182,7 @@ resource "kubectl_manifest" "tf_plan" {
         parameters = [
           { name = "git_sha", description = "Full 40-character commit SHA of the pull request head to plan" },
           { name = "check_run_id", description = "GitHub check run terraform / ${each.key} on git_sha that reports the plan" },
+          { name = "local_source", value = "false", enum = ["true", "false"], description = "true plans with the Panfactum modules in ${local.pr_plan_stack_path} at git_sha instead of the pinned pf_stack_version" },
         ]
       }
       # NOTE: the saved plan holds secrets in plaintext, so it lives only on this pod's emptyDir.
@@ -215,7 +218,11 @@ resource "kubectl_manifest" "tf_plan" {
           container = merge(local.tf_planner_container, {
             args       = ["plan"]
             workingDir = "/work/repo/${each.value.tf_apply_dir}"
-            env        = concat(local.tf_planner_container.env, [{ name = "PLAN_TEXT", value = "true" }])
+            env = concat(local.tf_planner_container.env, [for name, value in {
+              PLAN_TEXT           = "true"
+              LOCAL_SOURCE        = "{{workflow.parameters.local_source}}"
+              PF_STACK_LOCAL_PATH = "/work/repo/${local.pr_plan_stack_path}"
+            } : { name = name, value = value }])
           })
           outputs = { parameters = [
             { name = "changes", valueFrom = { path = "/tmp/changes" } },
@@ -237,6 +244,7 @@ resource "kubectl_manifest" "tf_plan" {
               JOB_RETRY_LIMIT     = "1"
               PLAN_KEY            = each.key
               PLAN_DIR            = join(" / ", split("/", trimprefix(each.value.tf_apply_dir, "environments/")))
+              LOCAL_SOURCE        = "{{workflow.parameters.local_source}}"
               WORKFLOW_NAME       = "{{workflow.name}}"
               NAMESPACE           = module.namespace.namespace
               NODE_EXTRA_CA_CERTS = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"

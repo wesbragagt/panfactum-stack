@@ -98,16 +98,18 @@ The plan file lives on a per-run volume. A mutex on `tf_apply_dir` holds for the
 Set `pr_plan = true` on a deploy, list the Terragrunt directories it reads through `dependency` blocks in `pr_plan_state_deps`, and set `tf_state = { bucket, repo_name }`. The module creates `tf-plan-<key>` and the `tf-planner` identity. Add a file:
 
 ```yaml
-name: infra
+name: plan-changed
 on:
   pull_request:
-    paths: ["environments/homelab/us-east-2/aws_ecr_repos/**"]
+    branches: [main]
 jobs:
-  ecr:
-    plan: aws-ecr-repos
+  terraform:
+    plan: changed
 ```
 
-The dispatcher reads `author_association` from the pull request and plans only OWNER pull requests. Others get a skipped check. A plan creates check `terraform / <key>` and Workflow `tf-plan-<key>-<sha7>-<suffix>` with arguments `git_sha` and `check_run_id`. The plan pod clones the head and plans as `tf-planner`. The report step posts the plan as one comment per key, updated on each push, and the check shows the same text. The App needs `pull_requests: write`. A key appears once per file. The file must be in the `repo_url` repository with no `on.push`. Keys have at most 34 characters. A newer push does not stop an older plan, because of the per-module mutex.
+`plan: changed` plans each `pr_plan` deploy whose `tf_apply_dir` changed, or whose Panfactum module changed under `forks/panfactum/packages/infrastructure/<module>`. The module name comes from the YAML files, as in `panfactum.hcl`. A module change passes `local_source=true`, and the plan pod writes `module.user.yaml` with `pf_stack_version: local`. Its plan also shows the gap from the pinned version. `plan: <key>` plans one deploy.
+
+Non-OWNER pull requests get a skipped check. Each key gets check `terraform / <key>`, Workflow `tf-plan-<key>-<sha7>-<suffix>` and one comment, updated on each push. The App needs `pull_requests: write`. The file must be in the `repo_url` repository with no `on.push`. Keys have at most 34 characters and cannot be `changed`.
 
 ## Slack approval
 
