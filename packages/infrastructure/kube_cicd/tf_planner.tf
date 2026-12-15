@@ -1,5 +1,12 @@
 locals {
   tf_planner_enabled = anytrue([for deploy in values(var.deploys) : deploy.pr_plan])
+
+  # NOTE: Terragrunt keys state as <repo_name>/<module path below environments/>/terraform.tfstate (environments/panfactum.hcl remote_state).
+  tf_planner_state_keys = !local.tf_planner_enabled ? [] : distinct(flatten([
+    for deploy in values(var.deploys) : [
+      for dir in concat([deploy.tf_apply_dir], deploy.pr_plan_state_deps) : "${var.tf_state.repo_name}/${trimprefix(dir, "environments/")}/terraform.tfstate"
+    ] if deploy.pr_plan
+  ]))
 }
 
 resource "kubernetes_service_account" "tf_planner" {
@@ -13,7 +20,7 @@ resource "kubernetes_service_account" "tf_planner" {
 
 # NOTE: ReadOnlyAccess also returns credential data and consumes queue messages. EC2 user data holds Talos machine secrets,
 # S3 objects include Velero and database backups, and sqs:ReceiveMessage hides Karpenter interruption events.
-# Terraform state stays readable, as the operator accepted for PR plans.
+# Only the state keys of pr_plan deploys and their pr_plan_state_deps stay readable, because other states such as the Talos cluster hold machine secrets.
 data "aws_iam_policy_document" "tf_planner_deny" {
   count = local.tf_planner_enabled ? 1 : 0
 
@@ -32,7 +39,23 @@ data "aws_iam_policy_document" "tf_planner_deny" {
   statement {
     effect        = "Deny"
     actions       = ["s3:GetObject", "s3:GetObjectVersion"]
-    not_resources = ["arn:aws:s3:::*/*.tfstate"]
+    not_resources = [for key in local.tf_planner_state_keys : "arn:aws:s3:::${var.tf_state.bucket}/${key}"]
+  }
+  # NOTE: a no-prefix list stays allowed because Terragrunt checks the bucket with it. Only prefixed lists of other keys are denied.
+  statement {
+    effect    = "Deny"
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${var.tf_state.bucket}"]
+    condition {
+      test     = "Null"
+      variable = "s3:prefix"
+      values   = ["false"]
+    }
+    condition {
+      test     = "StringNotLike"
+      variable = "s3:prefix"
+      values   = local.tf_planner_state_keys
+    }
   }
 }
 

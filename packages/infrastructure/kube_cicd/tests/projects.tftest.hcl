@@ -514,6 +514,7 @@ run "tf_planner_is_read_only" {
       example = { tf_apply_dir = "environments/prod/us-east-2/example" }
       other   = { tf_apply_dir = "environments/prod/us-east-2/other", pr_plan = true }
     }
+    tf_state = { bucket = "tf-state", repo_name = "repo" }
   }
 
   assert {
@@ -538,8 +539,8 @@ run "tf_planner_is_read_only" {
   }
 
   assert {
-    condition     = one([for s in data.aws_iam_policy_document.tf_planner_deny[0].statement : s.not_resources if s.effect == "Deny" && contains(s.actions, "s3:GetObject")]) == toset(["arn:aws:s3:::*/*.tfstate"])
-    error_message = "The planner may read only Terraform state objects from S3"
+    condition     = contains(flatten([for s in data.aws_iam_policy_document.tf_planner_deny[0].statement : s.actions if s.effect == "Deny"]), "sqs:ReceiveMessage")
+    error_message = "The planner must be denied sqs:ReceiveMessage, which consumes Karpenter interruption events"
   }
 
   assert {
@@ -556,6 +557,54 @@ run "tf_planner_is_read_only" {
     condition     = vault_kubernetes_auth_backend_role.tf_planner[0].token_policies == toset([vault_policy.tf_planner[0].name])
     error_message = "The planner Vault role must carry only its own read-only policy"
   }
+}
+
+run "tf_planner_reads_only_listed_state" {
+  command = plan
+
+  variables {
+    deploys = {
+      example = { tf_apply_dir = "environments/prod/us-east-2/example", pr_plan_state_deps = ["environments/prod/us-east-2/ignored"] }
+      other   = { tf_apply_dir = "environments/prod/us-east-2/other", pr_plan = true, pr_plan_state_deps = ["environments/prod/us-east-2/network"] }
+    }
+    tf_state = { bucket = "tf-state", repo_name = "repo" }
+  }
+
+  assert {
+    condition = one([for s in data.aws_iam_policy_document.tf_planner_deny[0].statement : s.not_resources if s.effect == "Deny" && contains(s.actions, "s3:GetObject")]) == toset([
+      "arn:aws:s3:::tf-state/repo/prod/us-east-2/other/terraform.tfstate",
+      "arn:aws:s3:::tf-state/repo/prod/us-east-2/network/terraform.tfstate",
+    ])
+    error_message = "The planner may read only the state keys of pr_plan deploys and their pr_plan_state_deps"
+  }
+
+  assert {
+    condition     = toset(one([for s in data.aws_iam_policy_document.tf_planner_deny[0].statement : one([for c in s.condition : c.values if c.test == "StringNotLike"]) if contains(s.actions, "s3:ListBucket")])) == toset(["repo/prod/us-east-2/other/terraform.tfstate", "repo/prod/us-east-2/network/terraform.tfstate"])
+    error_message = "Prefixed bucket lists must be denied outside the readable state keys"
+  }
+}
+
+run "tf_planner_state_dirs_are_validated" {
+  command = plan
+
+  variables {
+    deploys = {
+      other = { tf_apply_dir = "environments/prod/other", pr_plan = true, pr_plan_state_deps = ["environments/prod/../talos"] }
+    }
+    tf_state = { bucket = "tf-state", repo_name = "repo" }
+  }
+
+  expect_failures = [var.deploys]
+}
+
+run "tf_planner_requires_tf_state" {
+  command = plan
+
+  variables {
+    deploys = { other = { tf_apply_dir = "environments/prod/other", pr_plan = true } }
+  }
+
+  expect_failures = [var.tf_state]
 }
 
 run "workflow_identity_admission_pairs" {

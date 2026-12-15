@@ -200,7 +200,9 @@ variable "deploys" {
     tf_apply_dir    = string
     timeout_seconds = optional(number, 86400) # Whole-run limit, including the wait for approval
     pr_plan         = optional(bool, false)   # Creates the read-only tf-planner identity that plans pull request code
-    slack = optional(object({                 # Posts the plan with Approve and Reject buttons; only these Slack users can click them
+    # Terragrunt module directories, relative to the repository root, whose state the PR plan reads through dependency blocks
+    pr_plan_state_deps = optional(list(string), [])
+    slack = optional(object({ # Posts the plan with Approve and Reject buttons; only these Slack users can click them
       channel           = string
       approver_user_ids = list(string)
     }))
@@ -209,6 +211,14 @@ variable "deploys" {
   validation {
     condition     = alltrue([for key in keys(var.deploys) : can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", key))])
     error_message = "Each deploys key must be kebab-case."
+  }
+
+  # NOTE: the directories become IAM resource ARNs, so wildcards and ".." segments would widen what the planner can read.
+  validation {
+    condition = alltrue(flatten([for deploy in values(var.deploys) : [
+      for dir in concat(deploy.pr_plan ? [deploy.tf_apply_dir] : [], deploy.pr_plan_state_deps) : can(regex("^environments(/[A-Za-z0-9_-]+)+$", dir))
+    ]]))
+    error_message = "tf_apply_dir of a pr_plan deploy and every pr_plan_state_deps entry must be a directory under environments/ made of letters, digits, '_' and '-'."
   }
 
   # NOTE: Sensor filters treat values as regular expressions, so IDs are restricted to Slack's ID characters.
@@ -243,4 +253,23 @@ variable "terraform_applier" {
   description = "Kubernetes username that applies this module, from `kubectl auth whoami`. With deploys set, only it may change the tf-apply WorkflowTemplates, the Sensors and the script ConfigMaps that tf-runner pods mount."
   type        = string
   default     = null
+}
+
+variable "tf_state" {
+  description = "Terragrunt state backend: the S3 bucket and the repo_name that prefixes every state key. Required when a deploy sets pr_plan, which limits the planner to the state keys of those deploys and their pr_plan_state_deps."
+  type = object({
+    bucket    = string
+    repo_name = string
+  })
+  default = null
+
+  validation {
+    condition     = var.tf_state == null || can(regex("^[a-z0-9][a-z0-9.-]+[a-z0-9]$", var.tf_state.bucket)) && can(regex("^[A-Za-z0-9_-]+$", var.tf_state.repo_name))
+    error_message = "tf_state.bucket must be an S3 bucket name and tf_state.repo_name must contain only letters, digits, '_' and '-'."
+  }
+
+  validation {
+    condition     = var.tf_state != null || !anytrue([for deploy in values(var.deploys) : deploy.pr_plan])
+    error_message = "tf_state is required when a deploy sets pr_plan."
+  }
 }
