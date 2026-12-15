@@ -701,6 +701,11 @@ run "tf_plan_template_per_pr_plan_deploy" {
     ]
     error_message = "Dispatch may accept and select plan jobs only for pr_plan deploys of the repository that tf-plan templates clone"
   }
+
+  assert {
+    condition     = one([for p in yamldecode(kubectl_manifest.tf_plan["other"].yaml_body).spec.arguments.parameters : p.enum if p.name == "local_source"]) == ["true", "false"]
+    error_message = "local_source must stay an enum so a submitted Workflow cannot pass free text into the plan pod"
+  }
 }
 
 run "dispatch_exemption_admits_only_tf_plan_templates" {
