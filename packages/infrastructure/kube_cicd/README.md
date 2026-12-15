@@ -14,6 +14,8 @@ It also runs GitHub pull request checks:
 
 Argo evaluates `{{...}}` in every Workflow template string and has no escape syntax. A workflow file field (`image`, `env`, `resources`, `steps[].name`, `steps[].run`, `needs`) that contains `{{` fails validation with an `argo / config` check that names the field. A Go template in `run` must be built at run time, for example `open="{"; docker inspect --format "$open$open.Id}}"`. The Sensor base64 encodes webhook refs (`ref_b64`, `base_ref_b64`) and the dispatcher decodes them, so a branch name with `{{` cannot be evaluated in the Workflow arguments. The dispatcher rejects any rendered Workflow, metadata included, that carries `{{` outside `{{workflow.name}}` and `{{workflow.status}}`, for example a workflow file name, and posts `argo / dispatch`.
 
+A new push to a pull request stops older runs. On `synchronize`, after it submits a file's Workflow, the dispatcher stops (`spec.shutdown: Stop`) every unfinished Workflow with the same `cicd.homelab/repo`, `cicd.homelab/pr` and `cicd.homelab/file-hash` labels and another `cicd.homelab/sha`. It stops nothing when the event SHA is no longer the PR head, so a late older delivery cannot stop a newer run. A stopped job's check run concludes `cancelled`; jobs that had not started conclude `skipped`. ValidatingAdmissionPolicy `<namespace>-dispatch-updates` lets `cicd-dispatch` only set `spec.shutdown: Stop` on Workflows with those labels, running as `cicd-job` and with no `workflowTemplateRef`, so it cannot stop, resume or change a deploy Workflow. RBAC gives it no Workflow `update` or `delete`.
+
 Test the dispatcher without a push by submitting `cicd-dispatch` with `files_override` set to a workflow file's text.
 
 ## Push-triggered build and rollout

@@ -669,6 +669,45 @@ run "identity_input_admission_requires_applier" {
   expect_failures = [kubectl_manifest.identity_input_admission]
 }
 
+run "dispatch_may_only_stop_job_workflows" {
+  command = plan
+
+  variables {
+    projects = {}
+  }
+
+  assert {
+    condition     = toset(flatten([for r in kubernetes_role.dispatch.rule : r.verbs if contains(r.resources, "workflows")])) == toset(["create", "get", "list", "patch"])
+    error_message = "cicd-dispatch must not get update, delete or any Workflow verb beyond create, get, list and patch"
+  }
+
+  assert {
+    condition     = yamldecode(kubectl_manifest.dispatch_update_admission_binding.yaml_body).spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"] == var.namespace
+    error_message = "The dispatch update policy must bind to the module namespace"
+  }
+
+  assert {
+    condition = alltrue([
+      for r in yamldecode(kubectl_manifest.dispatch_update_admission.yaml_body).spec.matchConstraints.resourceRules :
+      toset(r.operations) == toset(["UPDATE", "DELETE"]) && r.resources == ["workflows"]
+    ])
+    error_message = "The dispatch update policy must match every Workflow update and delete"
+  }
+
+  assert {
+    condition     = one(yamldecode(kubectl_manifest.dispatch_update_admission.yaml_body).spec.matchConditions).expression == "request.userInfo.username == 'system:serviceaccount:${var.namespace}:${kubernetes_service_account.dispatch.metadata[0].name}'"
+    error_message = "The dispatch update policy must apply to the cicd-dispatch ServiceAccount"
+  }
+
+  assert {
+    condition = length([
+      for v in yamldecode(kubectl_manifest.dispatch_update_admission.yaml_body).spec.validations : v
+      if strcontains(v.expression, "== '${kubernetes_service_account.job.metadata[0].name}'") && strcontains(v.expression, "!('workflowTemplateRef' in dyn(oldObject.spec))")
+    ]) == 1
+    error_message = "The dispatch update policy must admit only job Workflows, which run as the job ServiceAccount and reference no WorkflowTemplate"
+  }
+}
+
 run "sensor_roles_cannot_write_workflow_templates" {
   command = plan
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
@@ -68,6 +69,7 @@ async function mock() {
       return Response.json({ check_runs: [{ ...run, id: 123 }, { ...run, id: 124 }] });
     }
     if (scenario.startsWith("fail") && path.includes("/pulls/")) throw new Error("boom fake-installation-token");
+    if (path.endsWith("/pulls/7")) return Response.json({ head: { sha: scenario === "pr-sync-stale" ? "b".repeat(40) : sha } });
     if (path.includes("/compare/")) return Response.json({ files: [{ filename: "README.md" }] });
     if (path.endsWith("/contents/.argo/workflows")) return Response.json([{ type: "file", name: file.split("/").pop(), path: file }]);
     if (path.endsWith("/contents/" + file)) return Response.json({ content: Buffer.from(source).toString("base64") });
@@ -76,6 +78,14 @@ async function mock() {
       return Response.json({ id: 456 });
     }
     if (path.includes("/apis/argoproj.io/")) {
+      if (path.endsWith("/workflows") && options.method === "GET") {
+        process.stdout.write("LIST " + new URL(url).searchParams.get("labelSelector") + "\n");
+        return Response.json({ items: [{ metadata: { name: "old-running" }, spec: {} }, { metadata: { name: "old-stopped" }, spec: { shutdown: "Stop" } }] });
+      }
+      if (options.method === "PATCH") {
+        process.stdout.write("PATCH " + JSON.stringify({ path, type: options.headers["Content-Type"], body: JSON.parse(options.body) }) + "\n");
+        return Response.json({});
+      }
       if (options.method === "GET") return new Response(null, { status: scenario.endsWith("duplicate") ? 200 : 404 });
       process.stdout.write("WORKFLOW " + options.body + "\n");
       return new Response(null, { status: scenario.endsWith("race") ? 409 : 201 });
@@ -92,13 +102,13 @@ function dispatch(scenario) {
       ...process.env,
       SCENARIO: scenario, SOURCE: JSON.stringify(scenario === "push-tagged" ? taggedSource : scenario.startsWith("fail") ? { name: "pr-tests", on: { pull_request: { paths: ["x/**"] } }, jobs: { test: source.jobs.test } } : scenario === "invalid" ? { ...source, unsafe: true } : scenario === "pr-docker" ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: { image: "docker:28-cli", docker: true, steps: [{ run: "true" }] } },
-      } : scenario.endsWith("build") ? { ...source, jobs: { ...source.jobs, publish: { needs: ["test"], build } } } : ["pr", "pr-second", "pr-nodelivery", "pr-duplicate", "pr-race", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
+      } : scenario.endsWith("build") ? { ...source, jobs: { ...source.jobs, publish: { needs: ["test"], build } } } : ["pr", "pr-second", "pr-nodelivery", "pr-sync", "pr-sync-stale", "pr-sync-duplicate", "pr-duplicate", "pr-race", "suite-ordinary", "suite-ordinary-race", "suite-ordinary-bot"].includes(scenario) ? {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: source.jobs.test },
       } : source), HEAD_SHA: sha,
       DISPATCH_URL: new URL("../scripts/dispatch.mjs", import.meta.url).href,
       REPO: "owner/repo", REF_B64: Buffer.from(scenario === "push-tagref" ? "refs/heads/a{{=sprig.repeat('a',3)}}" : ref).toString("base64"),
       EVENT: scenario.startsWith("suite") ? "check_suite" : scenario.startsWith("pr") || scenario.startsWith("fail") ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
-      PR_NUMBER: "7", ACTION: "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
+      PR_NUMBER: "7", ACTION: scenario.startsWith("pr-sync") ? "synchronize" : "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
       DELIVERY: ["pr-nodelivery", "fail-nodelivery"].includes(scenario) ? "" : scenario === "fail-baddelivery" ? "' + '" : ["suite-second", "pr-second"].includes(scenario) ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
       DISPATCH_ATTEMPT: { "fail-first": "0", "fail-middle": "1", "fail-last": "2", "fail-nodelivery": "0" }[scenario] ?? "", DISPATCH_RETRY_LIMIT: "2",
       BEFORE_SHA: scenario === "path" ? "b".repeat(40) : "0".repeat(40),
@@ -313,4 +323,28 @@ test("a template tag in a workflow file name reaches no Workflow and posts a dis
 test("every Workflow dispatch renders carries only the two Argo placeholders", () => {
   const rendered = JSON.stringify(workflowOf(dispatch("push")));
   assert.deepEqual([...new Set(rendered.match(/\{\{[^}]*\}\}/g))].sort(), ["{{workflow.name}}", "{{workflow.status}}"]);
+});
+
+test("job Workflows carry the PR number and a hash of the workflow file", () => {
+  const { labels } = workflowOf(dispatch("pr")).metadata;
+  assert.equal(labels["cicd.homelab/pr"], "7");
+  assert.equal(labels["cicd.homelab/file-hash"], createHash("sha256").update(".argo/workflows/app.yaml").digest("hex").slice(0, 32));
+  assert.equal(workflowOf(dispatch("push")).metadata.labels["cicd.homelab/pr"], undefined);
+});
+
+test("a synchronize at the PR head stops only running runs of the same file for other SHAs", () => {
+  const patches = (output) => output.split("\n").filter((line) => line.startsWith("PATCH ")).map((line) => JSON.parse(line.slice(6)));
+  for (const scenario of ["pr-sync", "pr-sync-duplicate"]) {
+    const output = dispatch(scenario);
+    const selector = output.split("\n").find((line) => line.startsWith("LIST ")).slice(5).split(",");
+    const { labels } = workflowOf(dispatch("pr")).metadata;
+    assert.deepEqual(selector.sort(), [
+      `cicd.homelab/file-hash=${labels["cicd.homelab/file-hash"]}`, "cicd.homelab/pr=7", "cicd.homelab/repo=owner.repo",
+      `cicd.homelab/sha!=${sha}`, "workflows.argoproj.io/completed!=true",
+    ], scenario);
+    assert.deepEqual(patches(output), [{
+      path: "/apis/argoproj.io/v1alpha1/namespaces/cicd/workflows/old-running", type: "application/merge-patch+json", body: { spec: { shutdown: "Stop" } },
+    }], scenario);
+  }
+  for (const scenario of ["pr-sync-stale", "pr", "push"]) assert.doesNotMatch(dispatch(scenario), /^(LIST|PATCH) /m, scenario);
 });

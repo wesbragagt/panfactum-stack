@@ -104,10 +104,11 @@ resource "kubernetes_role" "dispatch" {
     name      = "cicd-dispatch"
     namespace = module.namespace.namespace
   }
+  # NOTE: list and patch stop superseded PR runs; policy dispatch-updates limits patch to spec.shutdown of job Workflows.
   rule {
     api_groups = ["argoproj.io"]
     resources  = ["workflows"]
-    verbs      = ["create", "get"]
+    verbs      = ["create", "get", "list", "patch"]
   }
   rule {
     api_groups = ["argoproj.io"]
@@ -137,6 +138,67 @@ resource "kubernetes_role_binding" "checks" {
     namespace = module.namespace.namespace
   }
   depends_on = [kubernetes_role.executor, kubernetes_role.dispatch, kubernetes_role.report]
+}
+
+# NOTE: Workflows have no status subresource, so a patch could also resume a suspended node through status.
+# The dispatcher may only set spec.shutdown to Stop on the PR job Workflows it creates.
+resource "kubectl_manifest" "dispatch_update_admission" {
+  yaml_body = yamlencode({
+    apiVersion = "admissionregistration.k8s.io/v1"
+    kind       = "ValidatingAdmissionPolicy"
+    metadata   = { name = "${var.namespace}-dispatch-updates" }
+    spec = {
+      failurePolicy = "Fail"
+      matchConstraints = {
+        resourceRules = [
+          { apiGroups = ["argoproj.io"], apiVersions = ["v1alpha1"], operations = ["UPDATE", "DELETE"], resources = ["workflows"] },
+        ]
+      }
+      matchConditions = [{
+        name       = "dispatcher"
+        expression = "request.userInfo.username == 'system:serviceaccount:${module.namespace.namespace}:${kubernetes_service_account.dispatch.metadata[0].name}'"
+      }]
+      validations = [
+        {
+          expression = <<-CEL
+            request.operation == 'UPDATE' &&
+            ['cicd.homelab/repo', 'cicd.homelab/pr', 'cicd.homelab/file-hash', 'cicd.homelab/sha'].all(l, l in oldObject.metadata.?labels.orValue({})) &&
+            !('workflowTemplateRef' in dyn(oldObject.spec)) &&
+            dyn(oldObject.spec).?serviceAccountName.orValue('') == '${kubernetes_service_account.job.metadata[0].name}'
+          CEL
+          message    = "dispatch update rule: cicd-dispatch may only update pull request job Workflows (job labels, no workflowTemplateRef, service account ${kubernetes_service_account.job.metadata[0].name})"
+        },
+        {
+          expression = <<-CEL
+            dyn(object.spec).?shutdown.orValue('') == 'Stop' &&
+            dyn(object.spec).all(k, k == 'shutdown' || (k in dyn(oldObject.spec) && dyn(object.spec)[k] == dyn(oldObject.spec)[k])) &&
+            dyn(oldObject.spec).all(k, k == 'shutdown' || k in dyn(object.spec)) &&
+            dyn(object).?status.orValue({}) == dyn(oldObject).?status.orValue({}) &&
+            object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+            object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+            object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
+            object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([])
+          CEL
+          message    = "dispatch update rule: cicd-dispatch may only set spec.shutdown to Stop and change nothing else"
+        },
+      ]
+    }
+  })
+}
+
+resource "kubectl_manifest" "dispatch_update_admission_binding" {
+  yaml_body = yamlencode({
+    apiVersion = "admissionregistration.k8s.io/v1"
+    kind       = "ValidatingAdmissionPolicyBinding"
+    metadata   = { name = "${var.namespace}-dispatch-updates" }
+    spec = {
+      policyName        = kubectl_manifest.dispatch_update_admission.name
+      validationActions = ["Deny"]
+      matchResources = {
+        namespaceSelector = { matchLabels = { "kubernetes.io/metadata.name" = module.namespace.namespace } }
+      }
+    }
+  })
 }
 
 resource "kubectl_manifest" "dispatch_template" {

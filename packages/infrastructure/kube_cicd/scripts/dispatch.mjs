@@ -220,7 +220,7 @@ try {
       metadata: {
         name,
         namespace: env.NAMESPACE,
-        labels: { "cicd.homelab/repo": repo.replace("/", "."), "cicd.homelab/sha": event.sha, "cicd.homelab/event": event.name },
+        labels: jobLabels(file),
         annotations: { "cicd.homelab/file": file },
       },
       spec: {
@@ -301,16 +301,45 @@ try {
     };
   }
 
-  async function workflowRequest(name, workflow) {
+  function jobLabels(file) {
+    return {
+      "cicd.homelab/repo": repo.replace("/", "."),
+      "cicd.homelab/sha": event.sha,
+      "cicd.homelab/event": event.name,
+      "cicd.homelab/file-hash": createHash("sha256").update(file).digest("hex").slice(0, 32),
+      ...(event.name === "pull_request" && /^[1-9][0-9]*$/.test(event.pr ?? "") ? { "cicd.homelab/pr": event.pr } : {}),
+    };
+  }
+
+  async function workflowRequest(path, { method = "GET", body, contentType = "application/json" } = {}) {
     const kubeToken = readFileSync("/var/run/secrets/kubernetes.io/serviceaccount/token", "utf8").trim();
-    return fetch(
-      `https://kubernetes.default.svc/apis/argoproj.io/v1alpha1/namespaces/${env.NAMESPACE}/workflows${name ? "/" + name : ""}`,
-      {
-        method: workflow ? "POST" : "GET",
-        headers: { Authorization: `Bearer ${kubeToken}`, "Content-Type": "application/json" },
-        body: workflow ? JSON.stringify(workflow) : undefined,
-      },
-    );
+    return fetch(`https://kubernetes.default.svc/apis/argoproj.io/v1alpha1/namespaces/${env.NAMESPACE}/workflows${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${kubeToken}`, "Content-Type": contentType },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  }
+
+  let prHead;
+  // NOTE: only the event for the current PR head stops runs, so a late older delivery cannot stop the newer run.
+  async function stopSuperseded(file) {
+    if (env.EVENT !== "pull_request" || env.ACTION !== "synchronize") return;
+    prHead ??= (await gh(`/repos/${repo}/pulls/${event.pr}`)).head?.sha;
+    if (prHead !== event.sha) {
+      console.log(`${file}: ${event.sha} is no longer the head of PR ${event.pr}; stopping nothing`);
+      return;
+    }
+    const labels = jobLabels(file);
+    const selector = ["cicd.homelab/repo", "cicd.homelab/pr", "cicd.homelab/file-hash"].map((key) => `${key}=${labels[key]}`)
+      .concat(`cicd.homelab/sha!=${event.sha}`, "workflows.argoproj.io/completed!=true").join(",");
+    const listing = await workflowRequest(`?labelSelector=${encodeURIComponent(selector)}`);
+    if (!listing.ok) throw new Error(`Workflow list failed: HTTP ${listing.status}`);
+    for (const { metadata, spec } of (await listing.json()).items) {
+      if (spec?.shutdown) continue;
+      const stop = await workflowRequest(`/${metadata.name}`, { method: "PATCH", body: { spec: { shutdown: "Stop" } }, contentType: "application/merge-patch+json" });
+      if (!stop.ok && stop.status !== 404) throw new Error(`Stop ${metadata.name}: HTTP ${stop.status}`);
+      console.log(`${file}: stopped superseded ${metadata.name}`);
+    }
   }
 
   async function dispatch(retryGroup) {
@@ -348,9 +377,10 @@ try {
         : delivered ? createHash("sha256").update(env.DELIVERY.toLowerCase() + path).digest("hex").slice(0, 12) : randomBytes(3).toString("hex");
       const name = `${doc.name}-${event.sha.slice(0, 7)}-${suffix}`;
       if (deferred || delivered) {
-        const existing = await workflowRequest(name);
+        const existing = await workflowRequest(`/${name}`);
         if (existing.ok) {
           console.log(`${path}: already dispatched as ${name}`);
+          await stopSuperseded(path);
           continue;
         }
         if (existing.status !== 404) throw new Error(`Workflow lookup failed: HTTP ${existing.status}`);
@@ -358,6 +388,7 @@ try {
       const checkRuns = {};
       const origin = JSON.stringify({ file: path, event: { name: event.name, ref: event.ref, baseRef: event.baseRef, before: event.before, pr: event.pr } });
       const detailsUrl = `${env.ARGO_URL}/workflows/${env.NAMESPACE}/${name}`;
+      let raced = false;
       for (const job of deferred ? [] : Object.keys(doc.jobs)) {
         const run = await checkRun({
           name: `${doc.name} / ${job}`,
@@ -372,12 +403,9 @@ try {
         const workflow = render(doc, path, name, checkRuns, origin, deferred);
         const [tagged] = findTemplateTags(workflow, "workflow", DISPATCH_TAGS);
         if (tagged) throw new Error(`${tagged} contains "{{", which Argo would evaluate in the workflow controller`);
-        const response = await workflowRequest(null, workflow);
-        if (response.status === 409 && (deferred || delivered)) {
-          console.log(`${path}: already dispatched as ${name}`);
-          continue;
-        }
-        if (!response.ok) throw new Error(`Submit ${name}: HTTP ${response.status}`);
+        const response = await workflowRequest("", { method: "POST", body: workflow });
+        raced = response.status === 409 && (deferred || delivered);
+        if (!raced && !response.ok) throw new Error(`Submit ${name}: HTTP ${response.status}`);
       } catch (error) {
         for (const id of Object.values(checkRuns)) {
           await gh(`/repos/${repo}/check-runs/${id}`, {
@@ -387,7 +415,8 @@ try {
         }
         throw error;
       }
-      console.log(`${path}: submitted ${name} with ${Object.keys(doc.jobs).length} job(s)`);
+      console.log(raced ? `${path}: already dispatched as ${name}` : `${path}: submitted ${name} with ${Object.keys(doc.jobs).length} job(s)`);
+      await stopSuperseded(path);
     }
     if (invalid.length) {
       await checkRun({
