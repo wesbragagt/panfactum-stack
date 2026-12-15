@@ -95,7 +95,7 @@ The plan file lives on a per-run volume. A mutex on `tf_apply_dir` holds for the
 
 ## Pull request plans
 
-Set `pr_plan = true` on a deploy, list the Terragrunt directories it reads through `dependency` blocks in `pr_plan_state_deps`, and set `tf_state = { bucket, repo_name }`. The module creates `tf-plan-<key>` and the `tf-planner` identity. Add a file such as:
+Set `pr_plan = true` on a deploy, list the Terragrunt directories it reads through `dependency` blocks in `pr_plan_state_deps`, and set `tf_state = { bucket, repo_name }`. The module creates `tf-plan-<key>` and the `tf-planner` identity. Add a file:
 
 ```yaml
 name: infra
@@ -107,7 +107,7 @@ jobs:
     plan: aws-ecr-repos
 ```
 
-The dispatcher reads `author_association` from the pull request and plans only OWNER pull requests. Others get a skipped check. A plan creates check `terraform / <key>` and Workflow `tf-plan-<key>-<sha7>-<suffix>` with arguments `git_sha` and `check_run_id`. The plan pod clones the head in init containers and plans as `tf-planner`. The check shows the `Plan:` line and the log tail. A key appears once per file. The file must be in the `repo_url` repository with no `on.push`. Keys have at most 34 characters. A newer push does not stop an older plan, because of the per-module mutex.
+The dispatcher reads `author_association` from the pull request and plans only OWNER pull requests. Others get a skipped check. A plan creates check `terraform / <key>` and Workflow `tf-plan-<key>-<sha7>-<suffix>` with arguments `git_sha` and `check_run_id`. The plan pod clones the head and plans as `tf-planner`. The report step posts the plan as one comment per key, updated on each push, and the check shows the same text. The App needs `pull_requests: write`. A key appears once per file. The file must be in the `repo_url` repository with no `on.push`. Keys have at most 34 characters. A newer push does not stop an older plan, because of the per-module mutex.
 
 ## Slack approval
 

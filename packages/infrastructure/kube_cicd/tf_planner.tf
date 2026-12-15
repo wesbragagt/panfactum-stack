@@ -212,7 +212,11 @@ resource "kubectl_manifest" "tf_plan" {
               volumeMounts = concat(local.tf_planner_container.volumeMounts, [{ name = "github", mountPath = "/github" }])
             }),
           ]
-          container = merge(local.tf_planner_container, { args = ["plan"], workingDir = "/work/repo/${each.value.tf_apply_dir}" })
+          container = merge(local.tf_planner_container, {
+            args       = ["plan"]
+            workingDir = "/work/repo/${each.value.tf_apply_dir}"
+            env        = concat(local.tf_planner_container.env, [{ name = "PLAN_TEXT", value = "true" }])
+          })
           outputs = { parameters = [
             { name = "changes", valueFrom = { path = "/tmp/changes" } },
             { name = "summary", valueFrom = { path = "/tmp/summary" } },
@@ -231,6 +235,8 @@ resource "kubectl_manifest" "tf_plan" {
               DETAILS_URL         = "${var.checks.argo_url}/workflows/${module.namespace.namespace}/{{workflow.name}}"
               CHECK_RUNS          = jsonencode({ plan = "{{workflow.parameters.check_run_id}}" })
               JOB_RETRY_LIMIT     = "1"
+              PLAN_KEY            = each.key
+              PLAN_DIR            = join(" / ", split("/", trimprefix(each.value.tf_apply_dir, "environments/")))
               WORKFLOW_NAME       = "{{workflow.name}}"
               NAMESPACE           = module.namespace.namespace
               NODE_EXTRA_CA_CERTS = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"

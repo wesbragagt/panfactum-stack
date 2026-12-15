@@ -58,3 +58,22 @@ esac
 summary=$(grep -m1 -oE '(Plan: .*|No changes\.|Changes to Outputs:)' /tmp/plan.log || echo "No plan summary line found")
 printf '%s' "$summary" >/tmp/summary
 echo "Summary: $summary"
+
+# NOTE: only tf-plan templates set PLAN_TEXT. The report pod reads these blocks from the log, because plan text can exceed Argo output parameter limits.
+# --log-disable drops Terragrunt's timestamps and labels, and tofu masks sensitive values as (sensitive value) in the text rendering.
+if [[ ${PLAN_TEXT:-} == true && $code == 2 ]]; then
+  if terragrunt show -no-color --non-interactive --log-disable /work/tfplan >/tmp/plan.txt 2>/tmp/plan.err; then
+    echo "===== cicd plan begin ====="
+    head -c 400000 /tmp/plan.txt
+    printf '\n===== cicd plan end =====\n'
+  else
+    echo "terragrunt show failed" >&2
+  fi
+  # NOTE: show -json prints sensitive values in plaintext, so it streams into jq and only the version, addresses and actions leave the pipe.
+  if changes=$(terragrunt show -json --non-interactive --log-disable /work/tfplan 2>/tmp/plan.err |
+    jq -c '{version: .terraform_version, changes: [(.resource_changes // [])[] | select(.change.actions | . != ["no-op"] and . != ["read"]) | {address, actions: .change.actions}]}'); then
+    printf '===== cicd changes begin =====\n%s\n===== cicd changes end =====\n' "$changes"
+  else
+    echo "terragrunt show -json failed" >&2
+  fi
+fi
