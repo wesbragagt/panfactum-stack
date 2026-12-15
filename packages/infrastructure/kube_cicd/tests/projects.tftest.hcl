@@ -597,6 +597,19 @@ run "tf_planner_state_dirs_are_validated" {
   expect_failures = [var.deploys]
 }
 
+run "tf_planner_state_dirs_reject_wildcards" {
+  command = plan
+
+  variables {
+    deploys = {
+      other = { tf_apply_dir = "environments/prod/other", pr_plan = true, pr_plan_state_deps = ["environments/prod/*"] }
+    }
+    tf_state = { bucket = "tf-state", repo_name = "repo" }
+  }
+
+  expect_failures = [var.deploys]
+}
+
 run "tf_planner_requires_tf_state" {
   command = plan
 
