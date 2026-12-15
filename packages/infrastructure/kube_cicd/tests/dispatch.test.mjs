@@ -84,8 +84,8 @@ function dispatch(scenario) {
       REPO: "owner/repo", REF: ref,
       EVENT: scenario.startsWith("suite") ? "check_suite" : scenario.startsWith("pr") || scenario.startsWith("fail") ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
       PR_NUMBER: "7", ACTION: "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
-      DELIVERY: scenario === "pr-nodelivery" ? "" : ["suite-second", "pr-second"].includes(scenario) ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
-      DISPATCH_ATTEMPT: { "fail-first": "0", "fail-middle": "1", "fail-last": "2" }[scenario] ?? "", DISPATCH_RETRY_LIMIT: "2",
+      DELIVERY: ["pr-nodelivery", "fail-nodelivery"].includes(scenario) ? "" : ["suite-second", "pr-second"].includes(scenario) ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
+      DISPATCH_ATTEMPT: { "fail-first": "0", "fail-middle": "1", "fail-last": "2", "fail-nodelivery": "0" }[scenario] ?? "", DISPATCH_RETRY_LIMIT: "2",
       BEFORE_SHA: scenario === "path" ? "b".repeat(40) : "0".repeat(40),
       ARGO_URL: "https://argo.example", NAMESPACE: "cicd", CHECK_RUN_ID: "123", SENDER: "actor", GITHUB_APP_ID: "1",
       FILES_OVERRIDE: "",
@@ -214,6 +214,11 @@ test("a dispatch error posts one failure check, only on the last attempt, withou
   });
   assert.doesNotMatch(body, /fake-installation-token|BEGIN PRIVATE KEY/);
   assert.deepEqual(checks("fail"), [body]);
+});
+
+test("a run without a delivery is never retried, so its first failure posts the check", () => {
+  const checks = dispatch("fail-nodelivery").split("\n").filter((line) => line.startsWith("CHECK ")).map((line) => JSON.parse(line.slice(6)));
+  assert.deepEqual(checks.map(({ name, conclusion }) => [name, conclusion]), [["argo / dispatch", "failure"]]);
 });
 
 test("invalid workflow reports use the failed check icon", () => {

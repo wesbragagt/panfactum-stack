@@ -400,7 +400,8 @@ try {
 } catch (error) {
   console.error(error);
   // NOTE: only the last attempt posts the check, so retries leave at most one failure check per SHA and event.
-  const last = !env.DISPATCH_ATTEMPT || Number(env.DISPATCH_ATTEMPT) >= Number(env.DISPATCH_RETRY_LIMIT);
+  // NOTE: the template does not retry a run without a delivery (checks.tf), so its only attempt is the last.
+  const last = !env.DELIVERY || !env.DISPATCH_ATTEMPT || Number(env.DISPATCH_ATTEMPT) >= Number(env.DISPATCH_RETRY_LIMIT);
   if (last && isCommitSha(env.HEAD_SHA)) {
     const detail = String(error.message).replaceAll(token, "***").slice(0, 1000);
     await gh(`/repos/${repo}/check-runs`, {

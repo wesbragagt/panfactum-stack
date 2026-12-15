@@ -142,6 +142,15 @@ run "terraform_templates_use_digest_pinned_images" {
   }
 }
 
+run "dispatch_retries_only_runs_with_a_delivery" {
+  command = plan
+
+  assert {
+    condition     = try(yamldecode(kubectl_manifest.dispatch_template.yaml_body).spec.templates[0].retryStrategy.expression, "") == "'{{inputs.parameters.delivery}}' != ''"
+    error_message = "The dispatch retry must be gated on the delivery ID, so a run without one makes one attempt"
+  }
+}
+
 run "trusted_build_starts_only_from_its_push_sensor" {
   command = plan
 

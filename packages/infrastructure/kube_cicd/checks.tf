@@ -167,7 +167,9 @@ resource "kubectl_manifest" "dispatch_template" {
         retryStrategy = {
           limit       = local.dispatch_retry_limit
           retryPolicy = "Always"
-          backoff     = { duration = "10s", factor = 2, maxDuration = "5m" }
+          # NOTE: without a delivery the Workflow names are random, so a retry would create a second set of Workflows.
+          expression = "'{{inputs.parameters.delivery}}' != ''"
+          backoff    = { duration = "10s", factor = 2, maxDuration = "5m" }
         }
         inputs = {
           parameters = [for name in concat(local.dispatch_parameters, ["files_override"]) : { name = name }]
