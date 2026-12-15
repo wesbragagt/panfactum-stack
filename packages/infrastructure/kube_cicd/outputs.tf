@@ -38,6 +38,11 @@ output "github_sensor_dependencies" {
   value       = local.github_sensor_dependencies
 }
 
+output "github_sensor_triggers" {
+  description = "Workflow submit triggers of the github Sensor; refs reach cicd-dispatch base64 encoded"
+  value       = local.github_sensor_triggers
+}
+
 output "webhook_repositories" {
   description = "Repositories (owner/name) whose GitHub webhook deliveries the EventSource accepts"
   value       = local.webhook_repositories

@@ -40,9 +40,9 @@ async function mock() {
   syncBuiltinESMExports();
   process.env.GITHUB_APP_PRIVATE_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ format: "pem", type: "pkcs8" });
   const { SCENARIO: scenario, HEAD_SHA: sha, SOURCE: source } = process.env;
-  const file = ".argo/workflows/app.yaml";
+  const file = scenario === "push-tagfile" ? ".argo/workflows/a{{=sprig.repeat('a',3)}}.yaml" : ".argo/workflows/app.yaml";
   globalThis.fetch = async (url, options) => {
-    const path = new URL(url).pathname;
+    const path = decodeURIComponent(new URL(url).pathname);
     if (path.endsWith("/access_tokens")) return Response.json({ token: "fake-installation-token" });
     if (path.endsWith("/check-runs/456")) return Response.json({});
     if (path.endsWith("/check-runs/123")) return Response.json({
@@ -69,7 +69,7 @@ async function mock() {
     }
     if (scenario.startsWith("fail") && path.includes("/pulls/")) throw new Error("boom fake-installation-token");
     if (path.includes("/compare/")) return Response.json({ files: [{ filename: "README.md" }] });
-    if (path.endsWith("/contents/.argo/workflows")) return Response.json([{ type: "file", name: "app.yaml", path: file }]);
+    if (path.endsWith("/contents/.argo/workflows")) return Response.json([{ type: "file", name: file.split("/").pop(), path: file }]);
     if (path.endsWith("/contents/" + file)) return Response.json({ content: Buffer.from(source).toString("base64") });
     if (path.endsWith("/check-runs")) {
       process.stdout.write("CHECK " + options.body + "\n");
@@ -96,7 +96,7 @@ function dispatch(scenario) {
         name: "pr-tests", on: { pull_request: {} }, jobs: { test: source.jobs.test },
       } : source), HEAD_SHA: sha,
       DISPATCH_URL: new URL("../scripts/dispatch.mjs", import.meta.url).href,
-      REPO: "owner/repo", REF: scenario === "push-tagref" ? "refs/heads/a{{=sprig.repeat('a',3)}}" : ref,
+      REPO: "owner/repo", REF_B64: Buffer.from(scenario === "push-tagref" ? "refs/heads/a{{=sprig.repeat('a',3)}}" : ref).toString("base64"),
       EVENT: scenario.startsWith("suite") ? "check_suite" : scenario.startsWith("pr") || scenario.startsWith("fail") ? "pull_request" : scenario.includes("rerun") ? "check_run" : "push",
       PR_NUMBER: "7", ACTION: "rerequested", CHECK_SUITE_ID: "321", SENDER_TYPE: scenario.endsWith("-bot") ? "Bot" : "User",
       DELIVERY: ["pr-nodelivery", "fail-nodelivery"].includes(scenario) ? "" : scenario === "fail-baddelivery" ? "' + '" : ["suite-second", "pr-second"].includes(scenario) ? "11111111-1111-4111-8111-111111111112" : "11111111-1111-4111-8111-111111111111",
@@ -108,7 +108,7 @@ function dispatch(scenario) {
       REPORT_SERVICE_ACCOUNT: "report", DOCKER_COORDINATOR_ACCOUNT: "docker-coordinator", DOCKER_NAMESPACE: "docker",
     },
   });
-  if (scenario.startsWith("fail") || scenario === "push-tagref") {
+  if (scenario.startsWith("fail") || ["push-tagref", "push-tagfile"].includes(scenario)) {
     assert.equal(result.status, scenario.endsWith("delivery") ? 64 : 1);
     return result.stdout;
   }
@@ -126,6 +126,7 @@ test("push runs test jobs only and preserves their dependency", () => {
   const workflow = workflowOf(output);
   assert.match(workflow.metadata.name, /^app-[a-f0-9]{7}-[a-f0-9]{12}$/);
   assert.equal(workflow.metadata.labels["cicd.homelab/sha"], sha);
+  assert.equal(workflow.spec.templates.find(({ name }) => name === "job-test").container.env.find(({ name }) => name === "GITHUB_REF").value, ref);
   assert.equal(workflow.spec.templates[0].dag.tasks.find(({ name }) => name === "lint").depends, "test.Succeeded");
   assert.doesNotMatch(JSON.stringify(workflow), /build-job|BUILD_CONFIG|BUILD_REQUEST|coordinator"|IMAGE_REFERENCE/);
 });
@@ -300,6 +301,13 @@ test("a template tag from the event reaches no Workflow and posts a dispatch fai
   assert.doesNotMatch(output, /^WORKFLOW /m);
   const failure = checksOf(output).find(({ name }) => name === "argo / dispatch");
   assert.match(failure.output.summary, /spec\.templates\[\d+\]\..*contains "\{\{"/);
+});
+
+test("a template tag in a workflow file name reaches no Workflow and posts a dispatch failure", () => {
+  const output = dispatch("push-tagfile");
+  assert.doesNotMatch(output, /^WORKFLOW /m);
+  const failure = checksOf(output).find(({ name }) => name === "argo / dispatch");
+  assert.match(failure.output.summary, /workflow\.metadata\.annotations.*contains "\{\{"/);
 });
 
 test("every Workflow dispatch renders carries only the two Argo placeholders", () => {

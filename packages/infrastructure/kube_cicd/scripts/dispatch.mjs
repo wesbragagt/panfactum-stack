@@ -15,14 +15,16 @@ const token = await repoToken(repo, { contents: "read", checks: "write", pull_re
   process.exit(failExit);
 });
 const jobRetryLimit = 1;
+// NOTE: the Sensor encodes refs because Argo evaluates "{{" in Workflow arguments before this script runs.
+const decodeBase64 = (value) => Buffer.from(value ?? "", "base64").toString("utf8");
 const gh = (path, options = {}) => request(path, { token, ...options });
 
 try {
   if (env.DELIVERY && !retryable) throw new Error("The delivery ID is not a UUID");
   let event = {
     name: env.EVENT,
-    ref: env.REF,
-    baseRef: env.BASE_REF,
+    ref: decodeBase64(env.REF_B64),
+    baseRef: decodeBase64(env.BASE_REF_B64),
     sha: env.HEAD_SHA,
     before: env.BEFORE_SHA,
     pr: env.PR_NUMBER,
@@ -368,7 +370,7 @@ try {
       }
       try {
         const workflow = render(doc, path, name, checkRuns, origin, deferred);
-        const [tagged] = findTemplateTags(workflow.spec, "spec", DISPATCH_TAGS);
+        const [tagged] = findTemplateTags(workflow, "workflow", DISPATCH_TAGS);
         if (tagged) throw new Error(`${tagged} contains "{{", which Argo would evaluate in the workflow controller`);
         const response = await workflowRequest(null, workflow);
         if (response.status === 409 && (deferred || delivered)) {

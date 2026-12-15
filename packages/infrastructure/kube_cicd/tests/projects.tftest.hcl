@@ -156,6 +156,26 @@ run "dispatch_retry_gate_interpolates_no_parameter" {
   }
 }
 
+run "github_sensor_encodes_branch_refs" {
+  command = plan
+
+  assert {
+    condition = alltrue(flatten([for trigger in output.github_sensor_triggers : [
+      for parameter in trigger.template.argoWorkflow.parameters :
+      !contains(["body.ref", "body.pull_request.head.ref", "body.pull_request.base.ref"], try(parameter.src.dataKey, ""))
+    ]]))
+    error_message = "A webhook ref must not reach cicd-dispatch arguments as plain text, because Argo evaluates template tags there"
+  }
+
+  assert {
+    condition = alltrue(flatten([for trigger in output.github_sensor_triggers : [
+      for parameter in trigger.template.argoWorkflow.parameters :
+      endswith(parameter.src.dataTemplate, "| b64enc }}") if can(parameter.src.dataTemplate)
+    ]])) && length(flatten([for trigger in output.github_sensor_triggers : [for parameter in trigger.template.argoWorkflow.parameters : 1 if can(parameter.src.dataTemplate)]])) == 3
+    error_message = "The push ref and the pull request head and base refs must be base64 encoded in the Sensor"
+  }
+}
+
 run "trusted_build_starts_only_from_its_push_sensor" {
   command = plan
 

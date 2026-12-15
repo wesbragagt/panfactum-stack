@@ -12,7 +12,7 @@ It also runs GitHub pull request checks:
 3. Sensor `github` for trusted `pull_request` authors, `push`, and `rerequested` actions on `check_run` and `check_suite` from `checks.repositories`.
 4. WorkflowTemplate `cicd-dispatch`, which runs `scripts/dispatch.mjs`: it reads `.argo/workflows/*.yaml` at the event SHA, creates one check run per job and submits one Workflow per matching file.
 
-Argo evaluates `{{...}}` in every Workflow template string and has no escape syntax. A workflow file field (`image`, `env`, `resources`, `steps[].name`, `steps[].run`, `needs`) that contains `{{` fails validation with an `argo / config` check that names the field. A Go template in `run` must be built at run time, for example `open="{"; docker inspect --format "$open$open.Id}}"`.
+Argo evaluates `{{...}}` in every Workflow template string and has no escape syntax. A workflow file field (`image`, `env`, `resources`, `steps[].name`, `steps[].run`, `needs`) that contains `{{` fails validation with an `argo / config` check that names the field. A Go template in `run` must be built at run time, for example `open="{"; docker inspect --format "$open$open.Id}}"`. The Sensor base64 encodes webhook refs (`ref_b64`, `base_ref_b64`) and the dispatcher decodes them, so a branch name with `{{` cannot be evaluated in the Workflow arguments. The dispatcher rejects any rendered Workflow, metadata included, that carries `{{` outside `{{workflow.name}}` and `{{workflow.status}}`, for example a workflow file name, and posts `argo / dispatch`.
 
 Test the dispatcher without a push by submitting `cicd-dispatch` with `files_override` set to a workflow file's text.
 

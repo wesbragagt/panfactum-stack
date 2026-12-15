@@ -13,7 +13,7 @@ locals {
   dispatch_retry_limit = 2
 
   # NOTE: the Sensor passes only these event fields; the dispatcher reads everything else from GitHub.
-  dispatch_parameters = ["repo", "event", "action", "ref", "base_ref", "head_sha", "before_sha", "pr_number", "check_run_id", "check_suite_id", "sender", "sender_type", "delivery"]
+  dispatch_parameters = ["repo", "event", "action", "ref_b64", "base_ref_b64", "head_sha", "before_sha", "pr_number", "check_run_id", "check_suite_id", "sender", "sender_type", "delivery"]
 }
 
 resource "kubernetes_config_map" "scripts" {
@@ -244,26 +244,17 @@ locals {
   }]
 }
 
-module "sensor" {
-  source = "../kube_argo_sensor"
-
-  name                     = "github"
-  namespace                = module.namespace.namespace
-  vpa_enabled              = false
-  controller_nodes_enabled = false
-  rbac_rules               = local.sensor_rbac_rules
-
-  dependencies = local.github_sensor_dependencies
-
-  triggers = [for name, fields in {
+locals {
+  # NOTE: Argo substitutes {{...}} in Workflow arguments inside the controller, so refs are base64 encoded here and decoded by dispatch.mjs.
+  github_sensor_triggers = [for name, fields in {
     pull_request = {
-      ref       = "body.pull_request.head.ref"
-      base_ref  = "body.pull_request.base.ref"
-      head_sha  = "body.pull_request.head.sha"
-      pr_number = "body.pull_request.number"
+      ref_b64      = "body.pull_request.head.ref"
+      base_ref_b64 = "body.pull_request.base.ref"
+      head_sha     = "body.pull_request.head.sha"
+      pr_number    = "body.pull_request.number"
     }
     push = {
-      ref        = "body.ref"
+      ref_b64    = "body.ref"
       head_sha   = "body.after"
       before_sha = "body.before"
     }
@@ -299,12 +290,26 @@ module "sensor" {
           dest = "spec.arguments.parameters.${i}.value"
           src = merge(
             { dependencyName = name, value = p == "event" ? name : "" },
-            { for k, v in { dataKey = lookup(merge({ repo = "body.repository.full_name", action = "body.action", delivery = "headers.X-Github-Delivery.0" }, fields), p, "") } : k => v if v != "" },
+            { for key, path in { (endswith(p, "_b64") ? "dataTemplate" : "dataKey") = lookup(merge({ repo = "body.repository.full_name", action = "body.action", delivery = "headers.X-Github-Delivery.0" }, fields), p, "") } : key => key == "dataTemplate" ? "{{ .Input.${path} | b64enc }}" : path if path != "" },
           )
         }]
       }
     }
   }]
+}
+
+module "sensor" {
+  source = "../kube_argo_sensor"
+
+  name                     = "github"
+  namespace                = module.namespace.namespace
+  vpa_enabled              = false
+  controller_nodes_enabled = false
+  rbac_rules               = local.sensor_rbac_rules
+
+  dependencies = local.github_sensor_dependencies
+
+  triggers = local.github_sensor_triggers
 
   depends_on = [kubectl_manifest.dispatch_template]
 }
