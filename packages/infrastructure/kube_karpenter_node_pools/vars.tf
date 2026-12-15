@@ -237,13 +237,14 @@ variable "talos_worker_config" {
 variable "talos_worker_bootstrap" {
   description = "Generate Talos worker user data from cluster settings and the worker-only fields of the SOPS secrets bundle."
   type = object({
-    cluster_name       = string
-    cluster_endpoint   = string
-    talos_version      = string
-    kubernetes_version = string
-    installer_image    = optional(string)
-    pod_subnets        = list(string)
-    service_subnets    = list(string)
+    cluster_name           = string
+    cluster_endpoint       = string
+    talos_version          = string
+    kubernetes_version     = string
+    installer_image        = optional(string)
+    pod_subnets            = list(string)
+    service_subnets        = list(string)
+    kubelet_node_ip_pinned = optional(bool, false)
     secrets_bundle = object({
       certs = object({
         os  = object({ crt = string })

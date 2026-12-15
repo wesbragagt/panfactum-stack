@@ -15,6 +15,7 @@ locals {
       cluster_secret     = var.talos_worker_bootstrap.secrets_bundle.cluster.secret
       bootstrap_token    = var.talos_worker_bootstrap.secrets_bundle.secrets.bootstraptoken
       trust_token        = var.talos_worker_bootstrap.secrets_bundle.trustdinfo.token
+      node_ip_subnets    = var.talos_worker_bootstrap.kubelet_node_ip_pinned ? [for subnet in data.aws_subnet.node_subnets : subnet.cidr_block] : []
     },
   ) : var.talos_worker_config
 }

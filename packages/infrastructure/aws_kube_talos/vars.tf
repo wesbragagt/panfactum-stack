@@ -65,6 +65,21 @@ variable "control_plane_register_with_fqdn" {
   default     = true
 }
 
+variable "kubelet_node_ip_pinned" {
+  description = "Pick the kubelet node IP from this cluster's node subnets: a controller's fixed private_ip, otherwise its subnet CIDR, and the worker subnets for workers built from node_bootstrap. The kubelet then sets alpha.kubernetes.io/provided-node-ip and the AWS cloud controller keeps only that InternalIP. Workers need Cilium ENIs outside node subnets (kube_cilium pod subnets). Changing it drifts Karpenter workers. False keeps node-ip 0.0.0.0, which lists every ENI address."
+  type        = bool
+  default     = false
+}
+
+variable "cilium_pod_subnets" {
+  description = "VPC subnets for this cluster's Cilium ENIs, so node subnets hold only primary node IPs. One entry per node subnet: node_subnet is its Name tag and cidr_block is a free range in the VPC. Each pod subnet is created in the node subnet's availability zone and associated with the node subnet's route table, so the VPC module needs no change. It is tagged panfactum.com/pod-subnet=<cluster_name>, which kube_cilium selects. Empty creates none and kube_cilium uses node subnets."
+  type = list(object({
+    node_subnet = string
+    cidr_block  = string
+  }))
+  default = []
+}
+
 variable "bootstrap_mode_enabled" {
   description = "Controllers skip the controller=true:NoSchedule and control-plane taints so workloads run on them until Karpenter launches workers; set to false after that."
   type        = bool

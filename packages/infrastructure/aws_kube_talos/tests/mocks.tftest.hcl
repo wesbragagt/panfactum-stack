@@ -1006,3 +1006,100 @@ run "bootstrap_public_carries_private_name_san_before_cutover" {
     error_message = "Public bootstrap must already put the private API name in the Talos certificate, so the vpn cutover can use it."
   }
 }
+
+run "pinned_node_ip_uses_fixed_ip_or_controller_subnet" {
+  command = plan
+  variables {
+    kubelet_node_ip_pinned = true
+    control_plane = [
+      { subnet = "PRIVATE_A", private_ip = "10.0.1.10" },
+      { subnet = "PRIVATE_B" },
+      { subnet = "PRIVATE_C" },
+    ]
+    private_api_dns_name = "api.test.internal"
+  }
+  override_resource {
+    target = aws_instance.control_plane[1]
+    values = { private_ip = "10.0.128.20" }
+  }
+  override_resource {
+    target = aws_instance.control_plane[2]
+    values = { private_ip = "10.0.192.20" }
+  }
+  override_data {
+    target = data.aws_subnet.control_plane[1]
+    values = { cidr_block = "10.0.128.0/18" }
+  }
+  override_data {
+    target = data.aws_subnet.control_plane[2]
+    values = { cidr_block = "10.0.192.0/18" }
+  }
+
+  assert {
+    condition = (
+      one([for patch in local.aws_control_plane_patches : yamldecode(patch).nodeIP.validSubnets if yamldecode(patch).kind == "KubeNodeConfig"]) == ["10.0.1.10/32", "10.0.128.0/18", "10.0.192.0/18"] &&
+      !contains(keys(one([for patch in local.aws_control_plane_patches : yamldecode(patch).extraArgs if yamldecode(patch).kind == "KubeletConfig"])), "node-ip")
+    )
+    error_message = "A pinned node IP must use each controller's fixed IP, else its subnet CIDR, and drop node-ip=0.0.0.0."
+  }
+}
+
+# NOTE: Another cluster in the same VPC tags its own pod subnets; kube_cilium matches the tag value and keys subnets by Name.
+run "cilium_pod_subnets_scoped_to_cluster" {
+  command = plan
+  variables {
+    cilium_pod_subnets = [{ node_subnet = "PRIVATE_A", cidr_block = "10.0.4.0/22" }]
+  }
+  override_data {
+    target = data.pf_aws_tags.tags
+    values = { tags = { "panfactum.com/module" = "aws_kube_talos", "kubernetes.io/cluster/test" = "owned" } }
+  }
+
+  assert {
+    condition     = !contains(keys(aws_subnet.cilium_pods["PRIVATE_A"].tags), "kubernetes.io/cluster/test")
+    error_message = "Pod subnets must not carry the cluster tag that IAM source-IP and load balancer subnet discovery select by."
+  }
+  assert {
+    condition = (
+      aws_subnet.cilium_pods["PRIVATE_A"].tags["panfactum.com/pod-subnet"] == var.cluster_name &&
+      aws_subnet.cilium_pods["PRIVATE_A"].tags["panfactum.com/type"] == "private" &&
+      strcontains(aws_subnet.cilium_pods["PRIVATE_A"].tags["Name"], var.cluster_name)
+    )
+    error_message = "Pod subnets must be private, tagged with this cluster's name and named per cluster."
+  }
+}
+
+run "cilium_pod_subnets_follow_node_subnet" {
+  command = plan
+  variables {
+    cilium_pod_subnets = [
+      { node_subnet = "PRIVATE_A", cidr_block = "10.0.4.0/22" },
+      { node_subnet = "PRIVATE_B", cidr_block = "10.0.8.0/22" },
+    ]
+  }
+  override_data {
+    target = data.aws_subnet.cilium_pod_node["PRIVATE_A"]
+    values = { id = "subnet-a", availability_zone = "us-east-2a" }
+  }
+  override_data {
+    target = data.aws_subnet.cilium_pod_node["PRIVATE_B"]
+    values = { id = "subnet-b", availability_zone = "us-east-2b" }
+  }
+  override_data {
+    target = data.aws_route_table.cilium_pod_node["PRIVATE_A"]
+    values = { id = "rtb-a" }
+  }
+  override_data {
+    target = data.aws_route_table.cilium_pod_node["PRIVATE_B"]
+    values = { id = "rtb-b" }
+  }
+
+  assert {
+    condition = (
+      aws_subnet.cilium_pods["PRIVATE_B"].availability_zone == "us-east-2b" &&
+      data.aws_route_table.cilium_pod_node["PRIVATE_B"].subnet_id == "subnet-b" &&
+      aws_route_table_association.cilium_pods["PRIVATE_B"].route_table_id == "rtb-b"
+    )
+    error_message = "Each pod subnet must use its own node subnet's availability zone and route table."
+  }
+}

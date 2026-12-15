@@ -115,3 +115,38 @@ run "reject_mismatched_talos_installer" {
 
   expect_failures = [var.talos_worker_bootstrap]
 }
+
+run "pinned_node_ip_uses_worker_subnets" {
+  command = plan
+
+  variables {
+    talos_worker_bootstrap = {
+      cluster_name           = "test"
+      cluster_endpoint       = "https://api.example:6443"
+      talos_version          = "v1.14.6"
+      kubernetes_version     = "1.36.5"
+      installer_image        = "example.test/installer:v1.14.6"
+      pod_subnets            = ["10.244.0.0/16"]
+      service_subnets        = ["10.113.0.0/16"]
+      kubelet_node_ip_pinned = true
+      secrets_bundle = {
+        certs      = { os = { crt = "Zml4dHVyZSBPUyBDQQ==" }, k8s = { crt = "Zml4dHVyZSBLdWJlcm5ldGVzIENBCg==" } }
+        cluster    = { id = "fixture-cluster-id", secret = "fixture-cluster-secret" }
+        secrets    = { bootstraptoken = "fixture-bootstrap-token" }
+        trustdinfo = { token = "fixture-trust-token" }
+      }
+    }
+  }
+  override_data {
+    target = data.aws_subnet.node_subnets["PRIVATE_A"]
+    values = { id = "subnet-1", cidr_block = "10.0.64.0/18" }
+  }
+
+  assert {
+    condition = (
+      one([for doc in local.talos_worker_docs : doc.nodeIP.validSubnets if try(doc.kind, "") == "KubeNodeConfig"]) == ["10.0.64.0/18"] &&
+      !contains(keys(one([for doc in local.talos_worker_docs : doc.extraArgs if try(doc.kind, "") == "KubeletConfig"])), "node-ip")
+    )
+    error_message = "A pinned node IP must come from the worker subnets and drop node-ip=0.0.0.0."
+  }
+}

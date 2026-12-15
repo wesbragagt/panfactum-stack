@@ -110,13 +110,14 @@ output "etcd_ops_cronjob_manifest" {
 
 locals {
   node_bootstrap = {
-    cluster_name       = var.cluster_name
-    cluster_endpoint   = local.worker_cluster_endpoint
-    talos_version      = var.talos_version
-    kubernetes_version = var.kube_version
-    installer_image    = local.upgrade_installer_image
-    pod_subnets        = var.pod_subnets
-    service_subnets    = var.service_subnets
+    cluster_name           = var.cluster_name
+    cluster_endpoint       = local.worker_cluster_endpoint
+    talos_version          = var.talos_version
+    kubernetes_version     = var.kube_version
+    installer_image        = local.upgrade_installer_image
+    pod_subnets            = var.pod_subnets
+    service_subnets        = var.service_subnets
+    kubelet_node_ip_pinned = var.kubelet_node_ip_pinned
   }
 }
 
@@ -179,4 +180,13 @@ output "iam_login_role_groups" {
 output "talos_ca_certificate" {
   description = "Base64-encoded public Talos os CA certificate. Never includes the key."
   value       = nonsensitive(local.machine_secrets.certs.os.cert)
+}
+
+output "cilium_pod_subnets" {
+  description = "Cilium pod subnets keyed by node subnet Name: id, cidr_block and availability_zone."
+  value = { for node_subnet, subnet in aws_subnet.cilium_pods : node_subnet => {
+    id                = subnet.id
+    cidr_block        = subnet.cidr_block
+    availability_zone = subnet.availability_zone
+  } }
 }

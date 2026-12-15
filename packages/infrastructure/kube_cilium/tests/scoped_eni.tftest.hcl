@@ -136,3 +136,51 @@ run "reject_mismatched_cluster_identity" {
 
   expect_failures = [helm_release.cilium]
 }
+
+run "prefer_own_pod_subnets" {
+  command = plan
+
+  override_data {
+    target = data.aws_subnets.talos_private[0]
+    values = { ids = ["subnet-node", "subnet-pod-blue", "subnet-pod-green"] }
+  }
+  override_data {
+    target = data.aws_subnet.talos_private["subnet-node"]
+    values = { tags = { Name = "PRIVATE_A" } }
+  }
+  override_data {
+    target = data.aws_subnet.talos_private["subnet-pod-blue"]
+    values = { tags = { Name = "PRIVATE_PODS_A", "panfactum.com/pod-subnet" = "example-blue" } }
+  }
+  override_data {
+    target = data.aws_subnet.talos_private["subnet-pod-green"]
+    values = { tags = { Name = "GREEN_PODS_A", "panfactum.com/pod-subnet" = "example-green" } }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.cilium.values[0]).eni.nodeSpec.subnetIDs == ["subnet-pod-blue"]
+    error_message = "New ENIs must use only the pod subnets tagged with this cluster's name."
+  }
+}
+
+run "skip_other_clusters_pod_subnets" {
+  command = plan
+
+  override_data {
+    target = data.aws_subnets.talos_private[0]
+    values = { ids = ["subnet-node", "subnet-pod-green"] }
+  }
+  override_data {
+    target = data.aws_subnet.talos_private["subnet-node"]
+    values = { tags = { Name = "PRIVATE_A" } }
+  }
+  override_data {
+    target = data.aws_subnet.talos_private["subnet-pod-green"]
+    values = { tags = { Name = "GREEN_PODS_A", "panfactum.com/pod-subnet" = "example-green" } }
+  }
+
+  assert {
+    condition     = yamldecode(helm_release.cilium.values[0]).eni.nodeSpec.subnetIDs == ["subnet-node"]
+    error_message = "Without its own pod subnets, a cluster must use untagged private subnets and never another cluster's pod subnets."
+  }
+}

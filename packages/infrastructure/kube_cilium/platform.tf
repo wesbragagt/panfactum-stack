@@ -9,9 +9,15 @@ locals {
   scoped_eni                 = local.talos_enabled && local.eni_enabled && var.cluster != null
   eni_iam_enabled            = local.eni_enabled && (local.eks_enabled || (local.talos_enabled && (local.scoped_eni || (var.oidc_provider_arn != null && var.oidc_issuer_url != null))))
   eni_cluster_tag            = var.eni_cluster_tag != null ? var.eni_cluster_tag : (local.scoped_eni ? local.cluster_name : null)
-  eni_subnet_ids             = length(var.eni_subnet_ids_filter) > 0 ? var.eni_subnet_ids_filter : (local.scoped_eni ? [for name in sort(keys(local.private_subnets_by_name)) : local.private_subnets_by_name[name]] : [])
   eni_first_interface_index  = var.eni_first_interface_index != null ? var.eni_first_interface_index : (local.scoped_eni ? 1 : null)
   pull_through_cache_enabled = var.pull_through_cache_enabled != null ? var.pull_through_cache_enabled : !local.scoped_eni
+
+  # NOTE: Subnets tagged panfactum.com/pod-subnet=<cluster> keep pod ENIs out of node subnets so the kubelet node IP is unambiguous.
+  # Without them, untagged private subnets are used; another cluster's pod subnets in a shared VPC are never selected.
+  eni_subnet_ids = length(var.eni_subnet_ids_filter) > 0 ? var.eni_subnet_ids_filter : (local.scoped_eni ? [
+    for name, id in local.private_subnets_by_name : id
+    if try(data.aws_subnet.talos_private[id].tags["panfactum.com/pod-subnet"], "") == (contains([for subnet in data.aws_subnet.talos_private : try(subnet.tags["panfactum.com/pod-subnet"], "")], local.cluster_name) ? local.cluster_name : "")
+  ] : [])
 
   platform_values = merge({
     eni = merge({

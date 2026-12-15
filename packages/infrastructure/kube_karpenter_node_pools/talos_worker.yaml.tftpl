@@ -64,7 +64,7 @@ endpoint: ${jsonencode(cluster_endpoint)}
 apiVersion: v1alpha1
 kind: KubeNodeConfig
 registerWithFQDN: true
-nodeIP: {}
+nodeIP: ${length(node_ip_subnets) > 0 ? jsonencode({ validSubnets = node_ip_subnets }) : "{}"}
 labels:
   node.kubernetes.io/lifecycle: spot
   panfactum.com/class: worker
@@ -77,7 +77,9 @@ image: ${jsonencode("ghcr.io/siderolabs/kubelet:v${kubernetes_version}")}
 config: {}
 extraArgs:
   cloud-provider: external
+%{ if length(node_ip_subnets) == 0 ~}
   node-ip: 0.0.0.0
+%{ endif ~}
 defaultRuntimeSeccompProfileEnabled: true
 ---
 apiVersion: v1alpha1
