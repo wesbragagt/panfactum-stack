@@ -194,11 +194,12 @@ variable "repo_url" {
 }
 
 variable "deploys" {
-  description = "Terragrunt modules applied through approval workflows. Each key creates WorkflowTemplate tf-apply-<key> that plans tf_apply_dir (relative to the repository root), suspends for approval and applies the saved plan. A non-empty map creates the shared tf-runner identity."
+  description = "Terragrunt modules applied through approval workflows. Each key creates WorkflowTemplate tf-apply-<key> that plans tf_apply_dir (relative to the repository root), suspends for approval and applies the saved plan. A non-empty map creates the shared tf-runner identity. pr_plan = true on any entry also creates the read-only tf-planner identity, admitted only on tf-plan-* Workflows."
   default     = {}
   type = map(object({
     tf_apply_dir    = string
     timeout_seconds = optional(number, 86400) # Whole-run limit, including the wait for approval
+    pr_plan         = optional(bool, false)   # Creates the read-only tf-planner identity that plans pull request code
     slack = optional(object({                 # Posts the plan with Approve and Reject buttons; only these Slack users can click them
       channel           = string
       approver_user_ids = list(string)

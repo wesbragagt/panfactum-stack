@@ -61,6 +61,7 @@ resource "vault_kubernetes_auth_backend_role" "tf_runner" {
 locals {
   workflow_identity_pairs = concat(
     [for sa in kubernetes_service_account.tf_runner : { serviceAccount = sa.metadata[0].name, templatePrefix = "tf-apply-" }],
+    [for sa in kubernetes_service_account.tf_planner : { serviceAccount = sa.metadata[0].name, templatePrefix = "tf-plan-" }],
     [for sa in kubernetes_service_account.build_coordinator : { serviceAccount = sa.metadata[0].name, templatePrefix = "trusted-build-" }],
     [for sa in kubernetes_service_account.slack_approver : { serviceAccount = sa.metadata[0].name, templatePrefix = "slack-approver" }],
     [for build in module.build : { serviceAccount = build.service_account_name, templatePrefix = build.name }],

@@ -488,6 +488,60 @@ run "tf_runner_with_deploys" {
   }
 }
 
+run "tf_planner_only_with_pr_plan" {
+  command = plan
+
+  variables {
+    deploys = { example = { tf_apply_dir = "environments/prod/us-east-2/example" } }
+  }
+
+  assert {
+    condition     = length(kubernetes_service_account.tf_planner) + length(module.tf_planner_workflow_identity) + length(aws_iam_role_policy_attachment.tf_planner_read_only) + length(kubernetes_cluster_role.tf_planner) + length(kubernetes_cluster_role_binding.tf_planner) + length(vault_policy.tf_planner) + length(vault_kubernetes_auth_backend_role.tf_planner) == 0
+    error_message = "The tf-planner identity must not exist unless a deploy sets pr_plan"
+  }
+
+  assert {
+    condition     = !contains(jsondecode(one([for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "pairs"])), { serviceAccount = "tf-planner", templatePrefix = "tf-plan-" })
+    error_message = "The admission pairs must not name tf-planner without pr_plan"
+  }
+}
+
+run "tf_planner_is_read_only" {
+  command = plan
+
+  variables {
+    deploys = {
+      example = { tf_apply_dir = "environments/prod/us-east-2/example" }
+      other   = { tf_apply_dir = "environments/prod/us-east-2/other", pr_plan = true }
+    }
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.tf_planner_read_only[0].policy_arn == "arn:aws:iam::aws:policy/ReadOnlyAccess"
+    error_message = "The planner role must attach AWS ReadOnlyAccess"
+  }
+
+  assert {
+    condition     = toset(one(kubernetes_cluster_role.tf_planner[0].rule).verbs) == toset(["get", "list", "watch"])
+    error_message = "The planner ClusterRole must only read"
+  }
+
+  assert {
+    condition     = contains(jsondecode(one([for v in yamldecode(kubectl_manifest.workflow_identity_admission[0].yaml_body).spec.variables : v.expression if v.name == "pairs"])), { serviceAccount = "tf-planner", templatePrefix = "tf-plan-" })
+    error_message = "The policy must restrict tf-planner to tf-plan-<key> WorkflowTemplates"
+  }
+
+  assert {
+    condition     = !can(regex("\"(create|delete|sudo)\"", vault_policy.tf_planner[0].policy)) && length(regexall("update", vault_policy.tf_planner[0].policy)) == 1
+    error_message = "The planner Vault policy may only update auth/token/create"
+  }
+
+  assert {
+    condition     = vault_kubernetes_auth_backend_role.tf_planner[0].token_policies == toset([vault_policy.tf_planner[0].name])
+    error_message = "The planner Vault role must carry only its own read-only policy"
+  }
+}
+
 run "workflow_identity_admission_pairs" {
   command = plan
 

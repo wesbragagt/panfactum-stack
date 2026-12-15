@@ -58,6 +58,16 @@ output "tf_runner" {
   }
 }
 
+output "tf_planner" {
+  description = "Read-only runner identity for pull request plans; null unless a deploy sets pr_plan"
+  value = !local.tf_planner_enabled ? null : {
+    service_account = kubernetes_service_account.tf_planner[0].metadata[0].name
+    namespace       = kubernetes_service_account.tf_planner[0].metadata[0].namespace
+    vault_role      = vault_kubernetes_auth_backend_role.tf_planner[0].role_name
+    role_arn        = module.tf_planner_workflow_identity[0].role_arn
+  }
+}
+
 output "slack" {
   description = "Slack approval wiring: the EventSource spec behind the /slack HTTPRoute, the Sensor dependency (filters and approver allowlist) per deploy, and the Secret it reads; null when no deploy sets slack"
   value = length(local.slack_deploys) == 0 ? null : {

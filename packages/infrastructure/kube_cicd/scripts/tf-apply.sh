@@ -26,7 +26,7 @@ cat >"$AWS_CONFIG_FILE" <<EOF
 [profile ci]
 role_arn = $AWS_ROLE_ARN
 web_identity_token_file = $AWS_WEB_IDENTITY_TOKEN_FILE
-role_session_name = tf-runner
+role_session_name = ${RUNNER_IDENTITY:?}
 EOF
 
 sa=/var/run/secrets/kubernetes.io/serviceaccount

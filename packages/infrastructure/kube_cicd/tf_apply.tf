@@ -10,6 +10,7 @@ locals {
       CI                  = "true"
       VAULT_ADDR          = "http://vault-active.vault.svc.cluster.local:8200"
       VAULT_ROLE          = one(vault_kubernetes_auth_backend_role.tf_runner[*].role_name)
+      RUNNER_IDENTITY     = one(kubernetes_service_account.tf_runner[*].metadata[0].name)
       HOME                = "/home/runner"
       AWS_CONFIG_FILE     = "/home/runner/.aws/config"
       KUBECONFIG          = "/home/runner/.kube/config"
