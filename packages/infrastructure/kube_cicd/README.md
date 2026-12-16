@@ -15,6 +15,8 @@ flowchart LR
 
 ## Quick start
 
+Deploy first: `kube_argo` with `events_enabled = true`, `kube_kyverno`, `kube_kata` and `kube_buildkit`.
+
 ```hcl
 checks              = { repositories = ["example/hello-world"], argo_url = "https://argo.example.com" }
 repo_url            = include.panfactum.locals.repo_url
@@ -27,11 +29,10 @@ oidc_provider       = { arn = "<arn>", issuer_url = "<url>" }
 Other inputs:
 
 - `namespace`: CI namespace, default `cicd`.
-- `kube_api_server`, `kube_config_context`: used by the event bus Helm provider.
+- `kube_api_server`, `kube_config_context`: event bus Helm provider.
 - `oidc_provider`: cluster OIDC provider for IAM roles.
 - `pull_through_cache_enabled`: pull build and NATS images through the ECR cache.
 - `arm_builder_enabled`, `amd_builder_enabled`: builder architectures. ARM is on, AMD is off.
-- `checks`: repositories that trigger checks and the Argo UI URL.
 - `code_repo`, `projects`, `trusted_build`, `repo_url`, `deploys`, `tf_state`: features below.
 - `terraform_applier`: username that applies this module. Required with deploys, builds or projects.
 - `argo_controller_service_account`, `argo_events_controller_service_account`: defaults match `kube_argo`.
