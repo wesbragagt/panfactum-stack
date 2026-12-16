@@ -55,7 +55,7 @@ check() {
   fi
   if [ "$want" = admit ] && [ $rc -eq 0 ]; then
     echo "PASS admit $name"
-  elif [ "$want" = deny ] && [ $rc -ne 0 ] && printf '%s' "$out" | grep -Eq 'workflow identity rule|deploy sensor rule|identity template rule|dispatch update rule'; then
+  elif [ "$want" = deny ] && [ $rc -ne 0 ] && printf '%s' "$out" | grep -Eq 'workflow identity rule|identity template rule'; then
     echo "PASS deny  $name"
   else
     echo "FAIL expected $want: $name"
@@ -72,22 +72,18 @@ CONTROLLER="system:serviceaccount:argo:argo-controller"
 DISPATCH="$(sa cicd-dispatch)"
 GITHUB="$(sa github-sensor)"
 TRUSTED_SENSOR="$(sa trusted-build-sensor)"
+DEPLOY_SENSOR="$(sa deploy-sensor)"
 
 check admit "$DISPATCH" "cicd-dispatch -> $TF_PLAN ref" "$(ref_wf "$TF_PLAN")"
 check admit "$DISPATCH" "cicd-dispatch -> $TF_PLAN ref with local_source" "$(ref_wf "$TF_PLAN" ',"arguments":{"parameters":[{"name":"git_sha","value":"'"$(printf 'a%.0s' $(seq 40))"'"},{"name":"check_run_id","value":"1"},{"name":"local_source","value":"true"}]}')"
-check deny  "$DISPATCH" "cicd-dispatch -> $TF_APPLY ref" "$(ref_wf "$TF_APPLY")"
-check deny  "$DISPATCH" "cicd-dispatch -> $TRUSTED ref" "$(ref_wf "$TRUSTED")"
 check deny  "$DISPATCH" "cicd-dispatch -> inline Workflow as tf-runner" "$(inline_wf tf-runner)"
 check deny  "$DISPATCH" "cicd-dispatch -> $TF_PLAN ref with podSpecPatch" "$(ref_wf "$TF_PLAN" ',"podSpecPatch":"{}"')"
-check admit "$DISPATCH" "cicd-dispatch -> inline Workflow as cicd-job" "$(inline_wf cicd-job)"
 
-check deny  "$GITHUB" "github-sensor -> $TF_APPLY ref" "$(ref_wf "$TF_APPLY")"
-check deny  "$GITHUB" "github-sensor -> $TF_PLAN ref" "$(ref_wf "$TF_PLAN")"
 check admit "$GITHUB" "github-sensor -> cicd-dispatch ref" "$(ref_wf cicd-dispatch)"
 
 check admit "$TRUSTED_SENSOR" "trusted-build-sensor -> $TRUSTED ref" "$(ref_wf "$TRUSTED")"
-check deny  "$TRUSTED_SENSOR" "trusted-build-sensor -> $TF_APPLY ref" "$(ref_wf "$TF_APPLY")"
-check deny  "$TRUSTED_SENSOR" "trusted-build-sensor -> cicd-dispatch ref" "$(ref_wf cicd-dispatch)"
+
+check admit "$DEPLOY_SENSOR" "deploy-sensor -> $TF_APPLY ref" "$(ref_wf "$TF_APPLY")"
 
 check deny  "" "operator -> bare tf-runner pod, no owner" "$(pod tf-runner)"
 check deny  "$CONTROLLER" "argo-controller -> tf-runner pod, no owner" "$(pod tf-runner)"

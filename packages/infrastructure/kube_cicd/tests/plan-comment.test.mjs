@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { errorTail, extractBlock, MAX_CHARS, parseChanges, planMarker, renderPlan, toDiff, upsertComment } from "../scripts/plan-comment.mjs";
 
 const base = { key: "aws-ecr-repos", dir: "homelab / us-east-2 / aws_ecr_repos", sha: "a".repeat(40), detailsUrl: "https://argo.example/wf" };
-const changes = { version: "1.9.1", rows: [
+const changes = { rows: [
   { address: "aws_a.one", action: "create" }, { address: "aws_a.two", action: "update" },
   { address: "aws_a.three", action: "destroy" }, { address: "aws_a.four", action: "replace" },
 ] };
@@ -26,7 +26,7 @@ test("a plan renders the header, count table, resource rows, folded diff and foo
   assert.match(body, /\| 🟢 To create \| 🟠 To update \| 🔴 To destroy \| 🟣 To replace \|\n\|:-:\|:-:\|:-:\|:-:\|\n\| \+1 \| ~1 \| -1 \| 1 \|/);
   assert.match(body, /```diff\n\+ aws_a\.one {3}create\n! aws_a\.two {3}update\n- aws_a\.three {3}destroy\n! aws_a\.four {3}replace\n```/);
   assert.match(body, /<details><summary>View Terraform plan \(4 resources\)<\/summary>\n\n```diff\n\+   "a" = 1\n```\n\n<\/details>/);
-  assert.match(body, /---\nDuration 1m 5s · Commit `aaaaaaa` · OpenTofu 1\.9\.1 · \[View it on Argo\]\(<https:\/\/argo\.example\/wf>\)\n$/);
+  assert.match(body, /---\nDuration 1m 5s · Commit `aaaaaaa` · \[View it on Argo\]\(<https:\/\/argo\.example\/wf>\)\n$/);
 });
 
 test("output over the limit is cut on a line boundary with a note and the Argo link", () => {
@@ -57,13 +57,19 @@ test("a failed plan posts the error tail without timestamps", () => {
   assert.doesNotMatch(body, /15:57|Error number 19\n|To create|noise/);
 });
 
-test("log blocks: the last block wins and only address and action leave parseChanges", () => {
+test("log blocks: the last block wins, and parseChanges reads the address and action of each resource heading", () => {
   const log = "===== cicd plan begin =====\nfake\n===== cicd plan end =====\nx\n===== cicd plan begin =====\nreal\n===== cicd plan end =====\n";
   assert.equal(extractBlock(log, "plan"), "real");
   assert.equal(extractBlock("===== cicd plan begin =====\nno end", "plan"), undefined);
-  const parsed = parseChanges(JSON.stringify({ version: "1.9.1", changes: [{ address: "a.b", actions: ["delete", "create"], change: { after: { password: "hunter2" } } }, { address: "c.d", actions: ["no-op"] }] }));
-  assert.deepEqual(parsed, { version: "1.9.1", rows: [{ address: "a.b", action: "replace" }] });
-  assert.equal(parseChanges("not json"), undefined);
+  const plan = [
+    '  # aws_a.one will be created', '  + resource "aws_a" "one" {', '  # module.m.aws_a.two["k"] will be updated in-place',
+    '  # aws_a.three will be destroyed', '  # aws_a.four must be replaced', '  # aws_a.five will be replaced, as requested',
+    '  # data.aws_b.c will be read during apply', '  # aws_a.six has moved to aws_a.seven', '      # (2 unchanged attributes hidden)',
+  ].join("\n");
+  assert.deepEqual(parseChanges(plan).rows, [
+    { address: "aws_a.one", action: "create" }, { address: 'module.m.aws_a.two["k"]', action: "update" },
+    { address: "aws_a.three", action: "destroy" }, { address: "aws_a.four", action: "replace" }, { address: "aws_a.five", action: "replace" },
+  ]);
 });
 
 function fakeGithub(initial) {

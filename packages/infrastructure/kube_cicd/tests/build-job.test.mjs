@@ -110,7 +110,7 @@ test("a failed trusted build completes its check run as a failure", (t) => {
 });
 
 test("the trusted-build template starts Node from a Nix store path of either architecture", () => {
-  const source = readFileSync(new URL("../trusted_build.tf", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../build.tf", import.meta.url), "utf8");
   const [shell, flag, script] = JSON.parse(source.match(/command = (\["sh", "-ec", ".*build-job\.mjs.*"\])$/m)[1]);
   const start = (root) => spawnSync(shell, [flag, script.replaceAll("/nix/store", root)], { encoding: "utf8", env: { PATH: process.env.PATH } });
   for (const hash of ["cv3yxgf7zp70wk8d8lg5zi84lg35nyxs", "2hzivwi1fq7gyn42nxf1299ydza2qvqq"]) {

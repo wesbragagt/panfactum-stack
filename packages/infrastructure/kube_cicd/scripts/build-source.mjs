@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
-import { resolveBuildPaths } from "./workflow-contract.mjs";
+import { resolveBuildPaths } from "./build-paths.mjs";
 import { buildKubeconfig } from "./build-kubeconfig.mjs";
 
 const build = JSON.parse(process.argv[2]);

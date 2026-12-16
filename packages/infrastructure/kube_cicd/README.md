@@ -1,178 +1,114 @@
 # kube_cicd
 
-Add the module to a caller, then add `.argo/workflows/*.yaml` files to a repository. A GitHub App webhook starts Argo Workflows that run them and report each job as a check run. The module also builds images, applies Terragrunt modules after approval and plans pull requests.
+A GitHub repository webhook starts Argo Workflows in namespace `cicd`. Pushes to `main` apply Terragrunt modules and publish images. Pull requests get a `terraform plan` per affected module as a check run and a comment.
 
 ```mermaid
 flowchart LR
-  GH[GitHub webhook] --> ES[EventSource github]
-  ES --> SN[Sensor github]
-  SN --> D[Workflow cicd-dispatch]
-  D -->|check runs| GH
-  D --> W[Job Workflow]
-  W --> R[cicd-report]
-  R -->|conclusions| GH
+  GH[GitHub repository webhook] --> ES[EventSource github]
+  ES --> SG[Sensor github] --> D[cicd-dispatch] --> P[tf-plan-key]
+  ES --> SD[Sensor deploy] --> A[tf-apply-key]
+  ES --> SB[Sensor trusted-build] --> B[trusted-build-key]
+  P -->|check run, PR comment| GH
 ```
 
 ## Quick start
 
-Deploy first: `kube_argo` with `events_enabled = true`, `kube_kyverno`, `kube_kata` and `kube_buildkit`.
+Deploy first: `kube_argo` with `events_enabled = true`, `kube_kyverno` and, for `build`, `kube_buildkit`. Install a GitHub App on the repository with repository permissions Contents read, Checks write, Pull requests write and Webhooks write.
 
 ```hcl
-checks              = { repositories = ["example/hello-world"], argo_url = "https://argo.example.com" }
-repo_url            = include.panfactum.locals.repo_url
-terraform_applier   = "<kubectl auth whoami>"
-kube_api_server     = "<API URL>"
-kube_config_context = "<context>"
-oidc_provider_arn   = "<arn>"
-oidc_issuer_url     = "<url>"
-```
-
-Other inputs:
-
-- `namespace`: CI namespace, default `cicd`.
-- `kube_api_server`, `kube_config_context`: event bus Helm provider.
-- `oidc_provider_arn`, `oidc_issuer_url`: cluster OIDC provider for IAM roles. In the homelab they come from `region.yaml` `extra_inputs`.
-- `pull_through_cache_enabled`: pull build and NATS images through the ECR cache.
-- `arm_builder_enabled`, `amd_builder_enabled`: builder architectures. ARM is on, AMD is off.
-- `code_repo`, `projects`, `trusted_build`, `repo_url`, `deploys`, `tf_state`: features below.
-- `terraform_applier`: username that applies this module. Required with deploys, builds or projects.
-- `argo_controller_service_account`, `argo_events_controller_service_account`: defaults match `kube_argo`.
-
-## Pull request checks
-
-Sensor `github` accepts `pull_request` events (opened, synchronize, reopened) from OWNER, MEMBER and COLLABORATOR authors, `push` events, and rerequested `check_run` and `check_suite` events. The dispatcher reads `.argo/workflows/*.yaml` at the event SHA, creates one check run `<name> / <job>` per job and submits one Workflow per matching file. A file has `name`, `on` (`pull_request` or `push`, with `branches` and `paths`) and `jobs`. A job is one of three kinds:
-
-1. Shell job: `image`, `steps[].run`, optional `needs`, `env`, `resources` (at most 2000m CPU, 4Gi memory). It runs in a Kata pod on the `kata-cicd` pool.
-2. Docker job: `docker: true` with image `docker:28-cli`. A coordinator runs it in the `<namespace>-docker` namespace.
-3. Plan job: `plan: <deploy key>`, see "Pull request plans".
-
-Invalid files post `argo / config`. A dispatch that fails its last retry posts `argo / dispatch`. Rules:
-
-- `{{` is rejected in any workflow file field, because Argo evaluates it with no escape. Build the text at run time instead.
-- A `build:` job is rejected. Publish through `trusted_build.images`.
-- Workflow names derive from `sha256(delivery + file path)`, so a redelivery creates nothing new.
-- The Sensor passes only a UUID-shaped delivery ID. The dispatcher retries twice, except exit 64 (empty or invalid delivery).
-- Job pods carry `karpenter.sh/do-not-disrupt` and retry once on OnError. The EventSource runs 2 replicas.
-- A new push to a pull request stops older runs of the same file (`spec.shutdown: Stop`, matched by the `cicd.homelab/pr` and `file-hash` labels). A stopped job reports `cancelled`, an unstarted one `skipped`.
-- Re-run checks restarts the original file at the original commit.
-
-Test without a push: submit `cicd-dispatch` with `files_override` set to a file's text and base64 `ref_b64` and `base_ref_b64`.
-
-## Push builds
-
-`code_repo` (`github.com/<owner>/<name>`) is the repository every project builds. `code_repo_override` sets another one. Builds need `kube_buildkit`.
-
-```hcl
-projects = {
-  hello-world = {
-    build    = { image_repo = "example/hello-world" }
-    on_event = { enabled = true, paths = ["src/**", "Dockerfile"] }
-    rollout  = { target_namespace = "hello-world", deployments = [{ name = "hello-world", container = "app" }] }
+inputs = {
+  repository     = "example/infra"
+  webhook_domain = "cicd-webhook.example.com"
+  github_app     = yamldecode(sops_decrypt_file("${get_repo_root()}/environments/prod/github_app.yaml")).github_app
+  deploys = {
+    aws-ecr-repos = { dir = "environments/prod/us-east-2/aws_ecr_repos" }
+  }
+  build = {
+    app = { context = "apps/app", dockerfile = "apps/app/Dockerfile", platforms = ["linux/arm64"], paths = ["apps/app/**"] }
   }
 }
 ```
 
-Each project creates an ECR repository (`ecr.pull_based_expiration` archives unpulled images) and WorkflowTemplate `build-<key>`. `on_event.enabled` adds Sensor `push-<key>`, which builds the pushed SHA on pushes to `main`. `paths` filters by changed files. `rollout` adds `build-deploy-<key>`, which builds and then runs `kubectl set image`, one rollout at a time. Workflows are named `build-<key>-*` and `build-deploy-<key>-*`.
+Operator inputs:
 
-## Trusted image publishing
+- `repository`: `owner/name`. The module derives the clone URL and the state prefix (`name`) from it.
+- `deploys.<key> = { dir, paths?, timeout? }`: a Terragrunt module directory under `environments/`. Every deploy is applied on push to `main` and planned on pull requests.
+- `build.<key> = { context, dockerfile, platforms, paths? }`: an image published on push to `main`.
+- `webhook_domain`: the hostname GitHub calls. The module routes `POST https://<webhook_domain>/github` and registers that URL on the repository. A proxy in front of the Gateway must keep this Host header.
+- `github_app = { app_id, installation_id, private_key, webhook_secret }`: stored in Secret `cicd/github-app` and used by the github provider to manage the webhook.
 
-`trusted_build.images.<key> = { repository, context, dockerfile, platforms, paths }` publishes `<repository_url>:<sha>` when a push to `main` of `repository` changes a file under `paths`. Sensor `trusted-build` starts Workflow `trusted-build-<key>-<sha12>` from WorkflowTemplate `trusted-build-<key>`. It builds on `trusted_build.builder`, publishes with the `ecr-publisher` role and reports check `trusted-build / <key>`. Workflow files cannot start it.
+Inputs every caller of the region receives (`extra_inputs` or `panfactum.hcl`): `argo_url` (check run links), `terraform_applier` (`kubectl auth whoami` of the operator), `tf_state_bucket`, `oidc_provider_arn`, `oidc_issuer_url`, `kube_api_server`, `kube_config_context` and `pull_through_cache_enabled`. OpenTofu ignores any other input, so the standard Panfactum inputs have no effect.
 
-Verify the role with `scripts/publish-trusted-oci.sh`.
+The namespace is always `cicd`. A build that lists `linux/arm64` runs on StatefulSet `buildkit/buildkit-arm64`, otherwise on `buildkit/buildkit-amd64`.
 
-## Terragrunt apply with approval
+## Deploys
 
-Each `deploys.<key> = { tf_apply_dir, timeout_seconds, pr_plan, pr_plan_state_deps, slack }` creates WorkflowTemplate `tf-apply-<key>`. Deploys exist only as module inputs and run only from `main`: `scripts/on-main.sh` checks that the SHA is on `main` before any credential is used.
+`tf-apply-<key>` runs on each push to `main` whose changes reach the deploy:
+
+1. `select` diffs the push (`before...after`) and exits without cloning when nothing affects the deploy.
+2. `clone` checks with `scripts/on-main.sh` that the SHA is on `main`, then fetches it.
+3. `apply` restores the provider cache, runs `terragrunt init`, then `terragrunt apply -auto-approve` under `timeout --signal=INT --kill-after=2m <timeout - 5m>`, so OpenTofu releases the state lock before `activeDeadlineSeconds` (`timeout`, default `20m`, at least `10m`) ends the Workflow.
+
+A change reaches a deploy when it touches `dir`, `paths`, `environments/panfactum.hcl`, `environments/providers/`, a `global`, `environment`, `region` or `module` YAML file (or its `.user` variant) in `dir` or a parent directory, or a local module the deploy runs. Local modules are the module in `${get_repo_root()}/<path>//<module>`, or `forks/panfactum/packages/infrastructure/<module>` for a pinned caller, plus every `../<module>` it calls. A push that changes 300 or more files applies every deploy. The Sensor prefilters pushes with `is_modified.lua` on a superset of these paths.
+
+A mutex per `dir` queues applies of one module. Workflow names end in the pushed SHA, so a redelivered push starts nothing new. Run one by hand:
 
 ```sh
-argo submit -n cicd --from workflowtemplate/tf-apply-<key> -p git_sha=$(git rev-parse origin/main) --watch
+argo submit -n cicd --from workflowtemplate/tf-apply-<key> -p git_sha=$(git rev-parse origin/main)
 ```
 
-1. `clone` fetches `repo_url` at the full SHA with a read-only App token.
-2. `plan` runs `terragrunt plan -lock=false -out` as `tf-runner`.
-3. `approve` suspends. No changes ends the run here.
-4. `apply` applies the saved plan. It never re-plans.
-
-The plan file lives on a per-run volume. A mutex on `tf_apply_dir` holds for the whole run. `timeout_seconds` (default 86400) includes the approval wait. Approve with Resume in the Argo UI. With the CLI, first record the approver: `argo node set -n cicd <wf> --node-field-selector displayName=approve --message "approved by <name>"`, then `argo resume`. Reject with `argo stop`.
+Without `before_sha` the run always applies.
 
 ## Pull request plans
 
-Set `pr_plan = true` on a deploy, list the Terragrunt directories it reads through `dependency` blocks in `pr_plan_state_deps`, and set `tf_state = { bucket, repo_name }`. The module creates `tf-plan-<key>` and the `tf-planner` identity. Add a file:
+Sensor `github` accepts `pull_request` events (`opened`, `synchronize`, `reopened`) to `main` of `repository` from any author. `cicd-dispatch` lists the pull request files, applies the select rules above and, per affected deploy, creates check run `terraform / <key>` and Workflow `tf-plan-<key>`. The plan runs `terragrunt plan -lock=false` with no plan file; the output goes only to the check run and one pull request comment per deploy. A change to a pinned caller's Panfactum module plans with `pf_stack_version: local` from the clone.
 
-```yaml
-name: plan-changed
-on:
-  pull_request:
-    branches: [main]
-jobs:
-  terraform:
-    plan: changed
+GitHub's Re-run button does nothing. Push a commit, or close and reopen the pull request, to plan again.
+
+## Image builds
+
+Each `build.<key>` creates ECR repository `<key>` (immutable tags, `prevent_destroy`) and WorkflowTemplate `trusted-build-<key>`. Sensor `trusted-build` starts it for a push to `main` that changes a file under `paths` (empty matches every push). The build checks the SHA is on `main`, builds on BuildKit and pushes `<repository_url>:<sha>` with the `ecr-publisher` role.
+
+An existing repository named `<key>` is imported. A repository created by `aws_ecr_repos` has the same addresses, so remove it from that caller and its state first, for example `terragrunt state rm 'aws_ecr_repository.repo["<key>"]' 'aws_ecr_repository_policy.delegated_access["<key>"]' 'aws_ecr_lifecycle_policy.lifecycle["<key>"]'`.
+
+## Provider cache
+
+`tf-apply` and `tf-plan` restore `s3://<tf_state_bucket>/cicd-provider-cache/<key>-<hash>.tar.gz` before `init`. The hash covers every `.terraform.lock.hcl` in the clone. Only `tf-apply` runs, which run only from `main`, write it.
+
+## Webhook, route and Secret
+
+The module owns Secret `cicd/github-app`, HTTPRoute `cicd/cicd-webhook` on Gateway `kgateway-system/public`, and the repository webhook (`pull_request`, `push`). An existing Secret is imported. The provider cannot find an existing webhook by URL, so import it once before the first apply:
+
+```sh
+terragrunt import github_repository_webhook.cicd <repository name>/<hook id>
 ```
 
-`plan: changed` plans each `pr_plan` deploy whose `tf_apply_dir` changed, or whose Panfactum module changed under `forks/panfactum/packages/infrastructure/<module>`. The module name comes from the YAML files, as in `panfactum.hcl`. A module change passes `local_source=true`, and the plan pod writes `module.user.yaml` with `pf_stack_version: local`. Its plan also shows the gap from the pinned version. `plan: <key>` plans one deploy.
-
-Non-OWNER pull requests get a skipped check. Each key gets check `terraform / <key>`, Workflow `tf-plan-<key>-<sha7>-<suffix>` and one comment, updated on each push. The App needs `pull_requests: write`. The file must be in the `repo_url` repository with no `on.push`. Keys have at most 34 characters and cannot be `changed`.
-
-## Slack approval
-
-Set `slack = { channel = "C0123ABCD", approver_user_ids = ["U0123ABCD"] }` on a deploy. The run posts its plan with Approve and Reject buttons. Clicks from listed users resume or stop the run. The Argo UI keeps working.
-
-Setup:
-
-1. Create a Slack app with bot scope `chat:write` and interactivity at `https://<webhook host>/slack`. Install it and invite the bot to the channel.
-2. Run `sops edit <sops dir>/slack_app.yaml` with `slack_app: { bot_token, signing_secret }`.
-3. Run `scripts/sync-slack-app-secret.sh <kube context> cicd <sops dir>/slack_app.yaml` before the apply. The EventSource needs Secret `slack-app` to start.
-4. Plan and apply. Expect new Slack resources and no destroys.
-5. Apply the operator-owned HTTPRoute `slack-webhook` for `/slack`.
-6. Check that `curl -s -o /dev/null -w '%{http_code}' -X POST https://<webhook host>/slack` prints `401`.
-
-The EventSource rejects unsigned or replayed requests. The Sensor passes a click only for a listed user, an `approve` or `reject` action and a workflow of that deploy. `slack-approver` acts only on a suspended `approve` node. To rotate, update SOPS, rerun the sync and delete the pods labeled `eventsource-name=slack`. To turn Slack off, remove `slack`, apply and delete `slack-webhook`.
-
-Symptoms: no message after the plan means `not_in_channel` or `invalid_auth` in `argo logs <wf> | grep -A3 notify`. A click error means a signature mismatch in the `slack` EventSource logs. A click with no `slack-approver-*` workflow means a user or button mismatch in the Sensor logs. A 404 means the HTTPRoute is missing. Clicks have not run against a live Slack app.
-
-## GitHub App credentials
-
-Dispatchers, the EventSource and builds read Secret `github-app`. The installation must include every repository the module touches. Sync it with `scripts/sync-github-app-secret.sh <kube context> cicd <sops file>/github_app.yaml`. On a fresh install, apply `-target=module.namespace` first. To rotate, update SOPS, rerun the sync and restart the `github` EventSource pods after coordinating the webhook secret. Keep old plans and state versions access-restricted, because they may hold credentials.
+Without the import, the apply creates a second webhook and GitHub delivers each event twice. To rotate the webhook secret, update `github_app`, apply, then restart the `github` EventSource pods.
 
 ## Security model
 
-Identities:
+- `tf-runner`: AWS admin, `cluster-admin` and Vault `superuser`. Runs only `tf-apply-<key>` from `main`.
+- `tf-planner`: AWS `ReadOnlyAccess`, denied EC2 user data, Spot fleet requests, `sqs:ReceiveMessage`, and S3 object reads outside `<tf_state_bucket>/<repository name>/` and the provider cache prefix. Kubernetes `view` and a Vault role that only creates a child token.
+- `cicd-build-coordinator` and `ecr-publisher`: build and push images to this account's ECR.
+- `cicd-dispatch`, `cicd-report`, `cicd-executor`: read GitHub, create check runs and `tf-plan-<key>` Workflows, report step results.
 
-- Check identities: `cicd-dispatch`, `cicd-job`, `cicd-report`, `cicd-executor`, `docker-job`, `cicd-docker-coordinator`, `github-sensor`. They run pull request code and report checks. None can start a deploy Workflow. `cicd-dispatch` creates only check shapes and the exact `tf-plan-<key>` references, and stops job Workflows.
-- Deploy identities: `tf-runner`, `cicd-build-coordinator`, `slack-approver` and the project build, rollout and build-deploy accounts. They run only from module-defined templates. `tf-runner` is AWS admin, `cluster-admin` and Vault `superuser`.
-- `tf-planner`: AWS ReadOnlyAccess minus EC2 user data, SQS receives and S3 objects outside the listed state keys, Kubernetes `view`, and a Vault role that creates only a child token. No writes.
+Admission policies in `cicd`, all fail closed:
 
-Admission policies in the CI namespace, all fail closed:
-
-- `cicd-workflow-identities`: an identity account and its template prefix are for a plain `workflowTemplateRef` plus arguments. Check identities cannot create them, except `cicd-dispatch` for the exact `dispatchTemplates` names. Pods as those accounts need the Argo controller. Deploy Sensors (`deploySensors`) start only their own templates.
-- `cicd-identity-inputs`: only `terraform_applier` changes identity WorkflowTemplates and script ConfigMaps. Only it and the Argo Events controller change Sensors. No token Secret for an identity account.
-- `cicd-dispatch-updates`: `cicd-dispatch` may only set `spec.shutdown: Stop` on job Workflows.
-
-Network: CiliumNetworkPolicy `isolate-pr-jobs` selects shell job pods. It allows no ingress, and egress to DNS, the API server and public TCP 443 only. Docker jobs use NetworkPolicy `isolate-docker-jobs` with the same public egress.
+- `cicd-workflow-identities`: a Workflow that names an identity account or template prefix (`tf-apply-`, `tf-plan-`, `trusted-build-`) is only a plain `workflowTemplateRef` plus arguments. Only the Argo controller creates pods as those accounts, for a Workflow of their prefix.
+- `cicd-identity-inputs`: only `terraform_applier` changes identity WorkflowTemplates and the script ConfigMaps. Only it and the Argo Events controller change Sensors. No token Secret for an identity account.
 
 Accepted risks:
 
+- Any pull request author triggers plans, with no author gate. The plan runs the author's HCL as `tf-planner`, so the author can read what `tf-planner` reads: AWS metadata, this repository's state and non-Secret cluster objects. Use the module only on a private repository with trusted collaborators.
+- Any identity that may create Workflows in `cicd` can start `tf-apply-<key>` or `trusted-build-<key>`. The `main` check limits that to applying or rebuilding a commit already on `main`.
+- Plan text in check runs and comments shows non-sensitive state values.
 - `argo:argo-server` creates Secrets in `cicd` and reads Secrets cluster-wide (`kube_argo`).
-- `argo-events-controller-manager` patches ConfigMaps in `argo` and `cicd` (executor image, log archive target) and has `pods/exec` (`kube_argo`, `kube_argo_events`).
-- PR jobs reach the public Vault and Argo hostnames like any client (ingress).
-- A CEL runtime error blocks the requests a policy matches. The post-apply smoke check is the guard.
-- Project keys `a` and `a-b` overlap, so about 1 in 27 `build-a-*` names is denied.
-- `checkIdentities` and `deploySensors` are explicit lists. Add each new account or Sensor.
-- `tf-planner` reads ECR layers, SSM and the listed state. The `view` ClusterRole aggregates extra rules.
-- PR plan text shows non-sensitive state values.
-- A collaborator's commit on an owner's pull request also runs as `tf-planner`. Use one trusted owner.
-- A superseded plan holds the mutex until it ends.
-
-## Breaking changes
-
-- Removed inputs: `on_event.branches`, `build.git_ref`, `trusted_repositories` and `wf_kubectl_rollout.workflow_service_account_namespace`. The `build:` job kind is gone.
-- Push Workflows are named `build-<key>-*` and `build-deploy-<key>-*`. The publish check is `trusted-build / <key>`.
-- Manual `cicd-dispatch` needs `ref_b64` and `base_ref_b64`. Workflow files reject `{{`.
+- A CEL runtime error blocks the requests a policy matches. Run `scripts/admission-smoke.sh` after an apply.
 
 ## Operations and troubleshooting
 
 - Tests: `tofu test`, `node --test tests/*.test.mjs`, `lua is_modified_test.lua`.
-- Stuck check: read `argo / dispatch` and `argo / config` on the commit, then `argo logs -n cicd <workflow>`.
+- Failed dispatch: read check `argo / dispatch` on the commit, then `argo logs -n cicd <workflow>`.
 - "Deploys run only from main": merge, then submit the merged SHA.
-- Plan fails on a refresh: `tf-planner` cannot read Secrets, EC2 user data or unlisted state. List the module in `pr_plan_state_deps`.
-- Known gaps: the plan check stays queued if `tf-plan-<key>` is deleted while still listed. The plan emptyDir (10Gi) can evict a pod on a small node disk.
+- A plan fails on a refresh: `tf-planner` cannot read Secrets, EC2 user data or state of another repository.
+- A deploy did not run: `argo logs -n cicd tf-apply-<key>-<sha12>` shows the `select` decision. No Workflow means the Sensor's path filter rejected the push.

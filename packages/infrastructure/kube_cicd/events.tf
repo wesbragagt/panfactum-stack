@@ -12,8 +12,8 @@ module "event_bus" {
 
 # NOTE: webhook EventSources are active-active, so both replicas serve /github behind the
 # Service and one restart drops no deliveries (https://argoproj.github.io/argo-events/eventsources/ha/).
-# NOTE: no apiToken or githubApp, so Argo Events only verifies the HMAC secret and leaves
-# webhook registration to the GitHub App (argoproj/argo-events#3697).
+# NOTE: no apiToken or githubApp, so Argo Events only verifies the HMAC secret and github.tf
+# registers the repository webhook (argoproj/argo-events#3697).
 module "event_source" {
   source = "../kube_argo_event_source"
 
@@ -30,10 +30,7 @@ module "event_source" {
     }
     github = {
       default = {
-        repositories = [
-          for owner, names in { for repo in local.webhook_repositories : split("/", repo)[0] => split("/", repo)[1]... } :
-          { owner = owner, names = names }
-        ]
+        repositories = [{ owner = split("/", var.repository)[0], names = [local.repo_name] }]
         webhook = {
           endpoint = "/github"
           port     = "12000"

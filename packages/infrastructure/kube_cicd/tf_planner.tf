@@ -1,5 +1,5 @@
 locals {
-  tf_planner_enabled = anytrue([for deploy in values(var.deploys) : deploy.pr_plan])
+  tf_planner_enabled = length(var.deploys) > 0
   # NOTE: the repository path of the Panfactum fork whose packages/infrastructure modules a source-change plan uses.
   pr_plan_stack_path = "forks/panfactum"
   tf_planner_container = merge(local.tf_runner_container, {
@@ -8,13 +8,6 @@ locals {
       RUNNER_IDENTITY = { value = one(kubernetes_service_account.tf_planner[*].metadata[0].name) }
     }, e.name, {}))]
   })
-
-  # NOTE: Terragrunt keys state as <repo_name>/<module path below environments/>/terraform.tfstate (environments/panfactum.hcl remote_state).
-  tf_planner_state_keys = !local.tf_planner_enabled ? [] : distinct(flatten([
-    for deploy in values(var.deploys) : [
-      for dir in concat([deploy.tf_apply_dir], deploy.pr_plan_state_deps) : "${var.tf_state.repo_name}/${trimprefix(dir, "environments/")}/terraform.tfstate"
-    ] if deploy.pr_plan
-  ]))
 }
 
 resource "kubernetes_service_account" "tf_planner" {
@@ -28,7 +21,7 @@ resource "kubernetes_service_account" "tf_planner" {
 
 # NOTE: ReadOnlyAccess also returns credential data and consumes queue messages. EC2 user data holds Talos machine secrets,
 # S3 objects include Velero and database backups, and sqs:ReceiveMessage hides Karpenter interruption events.
-# Only the state keys of pr_plan deploys and their pr_plan_state_deps stay readable, because other states such as the Talos cluster hold machine secrets.
+# Terragrunt keys state as <repository name>/<module path below environments/>/terraform.tfstate (environments/panfactum.hcl remote_state).
 data "aws_iam_policy_document" "tf_planner_deny" {
   count = local.tf_planner_enabled ? 1 : 0
 
@@ -45,25 +38,12 @@ data "aws_iam_policy_document" "tf_planner_deny" {
     resources = ["*"]
   }
   statement {
-    effect        = "Deny"
-    actions       = ["s3:GetObject", "s3:GetObjectVersion"]
-    not_resources = [for key in local.tf_planner_state_keys : "arn:aws:s3:::${var.tf_state.bucket}/${key}"]
-  }
-  # NOTE: a no-prefix list stays allowed because Terragrunt checks the bucket with it. Only prefixed lists of other keys are denied.
-  statement {
-    effect    = "Deny"
-    actions   = ["s3:ListBucket"]
-    resources = ["arn:aws:s3:::${var.tf_state.bucket}"]
-    condition {
-      test     = "Null"
-      variable = "s3:prefix"
-      values   = ["false"]
-    }
-    condition {
-      test     = "StringNotLike"
-      variable = "s3:prefix"
-      values   = local.tf_planner_state_keys
-    }
+    effect  = "Deny"
+    actions = ["s3:GetObject", "s3:GetObjectVersion"]
+    not_resources = [
+      "arn:aws:s3:::${var.tf_state_bucket}/${local.repo_name}/*",
+      "arn:aws:s3:::${var.tf_state_bucket}/${local.provider_cache_prefix}/*",
+    ]
   }
 }
 
@@ -96,7 +76,7 @@ resource "kubernetes_cluster_role_binding" "tf_planner" {
   count = local.tf_planner_enabled ? 1 : 0
 
   metadata {
-    name = "${var.namespace}-${kubernetes_service_account.tf_planner[0].metadata[0].name}"
+    name = "${module.namespace.namespace}-${kubernetes_service_account.tf_planner[0].metadata[0].name}"
   }
   role_ref {
     api_group = "rbac.authorization.k8s.io"
@@ -114,7 +94,7 @@ resource "kubernetes_cluster_role_binding" "tf_planner" {
 resource "vault_policy" "tf_planner" {
   count = local.tf_planner_enabled ? 1 : 0
 
-  name   = "${var.namespace}-${kubernetes_service_account.tf_planner[0].metadata[0].name}"
+  name   = "${module.namespace.namespace}-${kubernetes_service_account.tf_planner[0].metadata[0].name}"
   policy = <<-EOT
     path "auth/token/create" {
       capabilities = ["update"]
@@ -140,7 +120,7 @@ resource "vault_policy" "tf_planner" {
 resource "vault_kubernetes_auth_backend_role" "tf_planner" {
   count = local.tf_planner_enabled ? 1 : 0
 
-  role_name                        = "${var.namespace}-${kubernetes_service_account.tf_planner[0].metadata[0].name}"
+  role_name                        = "${module.namespace.namespace}-${kubernetes_service_account.tf_planner[0].metadata[0].name}"
   bound_service_account_names      = [kubernetes_service_account.tf_planner[0].metadata[0].name]
   bound_service_account_namespaces = [kubernetes_service_account.tf_planner[0].metadata[0].namespace]
   token_policies                   = [vault_policy.tf_planner[0].name]
@@ -152,7 +132,7 @@ resource "vault_kubernetes_auth_backend_role" "tf_planner" {
 # NOTE: the plan container runs pull request code as tf-planner. The GitHub token stays in the init containers' memory
 # volume, and cicd-report pods report the check run that cicd-dispatch created.
 resource "kubectl_manifest" "tf_plan" {
-  for_each = { for key, deploy in var.deploys : key => deploy if deploy.pr_plan }
+  for_each = var.deploys
 
   yaml_body = yamlencode({
     apiVersion = "argoproj.io/v1alpha1"
@@ -168,7 +148,7 @@ resource "kubectl_manifest" "tf_plan" {
       executor           = { serviceAccountName = kubernetes_service_account.executor.metadata[0].name }
       # NOTE: plans run with -lock=false; the mutex only queues plans of one module and is separate from its tf-apply mutex.
       activeDeadlineSeconds = 3600
-      synchronization       = { mutex = { name = "tf-plan-${trim(replace(lower(each.value.tf_apply_dir), "/[^a-z0-9]+/", "-"), "-")}" } }
+      synchronization       = { mutex = { name = "tf-plan-${trim(replace(lower(each.value.dir), "/[^a-z0-9]+/", "-"), "-")}" } }
       ttlStrategy           = { secondsAfterCompletion = 7 * 24 * 3600 }
       podMetadata = { annotations = {
         "linkerd.io/inject"           = "disabled"
@@ -185,7 +165,6 @@ resource "kubectl_manifest" "tf_plan" {
           { name = "local_source", value = "false", enum = ["true", "false"], description = "true plans with the Panfactum modules in ${local.pr_plan_stack_path} at git_sha instead of the pinned pf_stack_version" },
         ]
       }
-      # NOTE: the saved plan holds secrets in plaintext, so it lives only on this pod's emptyDir.
       volumes = [
         { name = "work", emptyDir = { sizeLimit = "10Gi" } },
         { name = "home", emptyDir = { sizeLimit = "256Mi" } },
@@ -217,17 +196,15 @@ resource "kubectl_manifest" "tf_plan" {
           ]
           container = merge(local.tf_planner_container, {
             args       = ["plan"]
-            workingDir = "/work/repo/${each.value.tf_apply_dir}"
+            workingDir = "/work/repo/${each.value.dir}"
             env = concat(local.tf_planner_container.env, [for name, value in {
+              DEPLOY_KEY          = each.key
               PLAN_TEXT           = "true"
               LOCAL_SOURCE        = "{{workflow.parameters.local_source}}"
               PF_STACK_LOCAL_PATH = "/work/repo/${local.pr_plan_stack_path}"
             } : { name = name, value = value }])
           })
-          outputs = { parameters = [
-            { name = "changes", valueFrom = { path = "/tmp/changes" } },
-            { name = "summary", valueFrom = { path = "/tmp/summary" } },
-          ] }
+          outputs = { parameters = [{ name = "summary", valueFrom = { path = "/tmp/summary" } }] }
         },
         ], [for name, args in { "report-running" = ["running", "plan"], finish = ["finish", "{{workflow.status}}"] } : {
           name                                   = name
@@ -237,13 +214,13 @@ resource "kubectl_manifest" "tf_plan" {
             image   = local.node_image
             command = concat(["node", "/scripts/report.mjs"], args)
             env = concat([for env, value in {
-              GITHUB_REPOSITORY   = local.infra_repository
+              GITHUB_REPOSITORY   = var.repository
               GITHUB_SHA          = "{{workflow.parameters.git_sha}}"
-              DETAILS_URL         = "${var.checks.argo_url}/workflows/${module.namespace.namespace}/{{workflow.name}}"
+              DETAILS_URL         = "${var.argo_url}/workflows/${module.namespace.namespace}/{{workflow.name}}"
               CHECK_RUNS          = jsonencode({ plan = "{{workflow.parameters.check_run_id}}" })
               JOB_RETRY_LIMIT     = "1"
               PLAN_KEY            = each.key
-              PLAN_DIR            = join(" / ", split("/", trimprefix(each.value.tf_apply_dir, "environments/")))
+              PLAN_DIR            = join(" / ", split("/", trimprefix(each.value.dir, "environments/")))
               LOCAL_SOURCE        = "{{workflow.parameters.local_source}}"
               WORKFLOW_NAME       = "{{workflow.name}}"
               NAMESPACE           = module.namespace.namespace

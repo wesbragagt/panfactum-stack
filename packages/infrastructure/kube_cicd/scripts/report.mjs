@@ -1,6 +1,6 @@
-import { checkOutput, queuedOutput } from "./check-output.mjs";
+import { checkOutput } from "./check-output.mjs";
 import { setTimeout as delay } from "node:timers/promises";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { repoToken, request } from "./github.mjs";
 import { errorTail, extractBlock, parseChanges, renderPlan, upsertComment } from "./plan-comment.mjs";
@@ -54,26 +54,6 @@ async function jobLog(job) {
   return `\`\`\`\n${tail.replaceAll("```", "'''")}\n\`\`\``;
 }
 
-if (mode === "register") {
-  const { jobs, title, origin, details_url } = JSON.parse(process.env.CHECK_REGISTRATION);
-  const checks = {};
-  try {
-    for (const job of jobs) {
-      const run = await request(`/repos/${repo}/check-runs`, {
-        method: "POST",
-        token,
-        body: { name: `${title} / ${job}`, head_sha: process.env.GITHUB_SHA, status: "queued", external_id: origin, details_url, output: queuedOutput(job, details_url) },
-      });
-      checks[job] = run.id;
-    }
-  } catch (error) {
-    await Promise.allSettled(Object.values(checks).map((id) => complete(id, "failure", checkOutput("Registration failed", details_url, "Could not register all workflow checks.", undefined, "failure"))));
-    throw error;
-  }
-  writeFileSync("/tmp/check-runs", JSON.stringify(checks));
-  process.exit(0);
-}
-
 const { WORKFLOW_NAME: workflow, NAMESPACE: namespace } = process.env;
 const workflowStatus = async () =>
   (await (await kube(`/apis/argoproj.io/v1alpha1/namespaces/${namespace}/workflows/${workflow}`)).json()).status;
@@ -108,8 +88,7 @@ async function commentPlan(id, body) {
 }
 
 const status = await workflowStatus();
-const output = status.outputs?.parameters?.find(({ name }) => name === "check-runs");
-const checkRuns = JSON.parse(process.env.DEFERRED_CHECKS ? output?.value || "{}" : process.env.CHECK_RUNS || "{}");
+const checkRuns = JSON.parse(process.env.CHECK_RUNS || "{}");
 const jobs = mode === "finish" ? Object.entries(checkRuns) : [[args[0], checkRuns[args[0]]]];
 
 for (const [job, id] of jobs) {
@@ -145,7 +124,6 @@ for (const [job, id] of jobs) {
   const exitCode = node?.message?.match(/^main: Error \(exit code (\d+)\)$/);
   if (exitCode) lines.push(`Job container exited with code \`${exitCode[1]}\`.`);
   else if (node?.message) lines.push(node.message.slice(0, 3000).split(/\r?\n/).map(line => "    " + line).join("\n"));
-  // NOTE: only tf-plan templates declare a summary output; job templates from workflow files declare no outputs.
   const summary = node?.outputs?.parameters?.find(({ name }) => name === "summary")?.value;
   if (summary) lines.push(`**${summary.slice(0, 300).replace(/[\r\n`*]/g, " ")}**`);
   if (planKey && job === "plan" && ["success", "failure"].includes(conclusion)) {
@@ -153,7 +131,7 @@ for (const [job, id] of jobs) {
     const markdown = renderPlan({
       key: planKey, sha: process.env.GITHUB_SHA, detailsUrl: process.env.DETAILS_URL, summary,
       dir: process.env.PLAN_DIR, localSource: process.env.LOCAL_SOURCE === "true", plan: planned && extractBlock(planned, "plan"),
-      changes: planned && parseChanges(extractBlock(planned, "changes") ?? ""),
+      changes: planned && parseChanges(extractBlock(planned, "plan") ?? ""),
       durationMs: node?.startedAt && node.finishedAt ? Date.parse(node.finishedAt) - Date.parse(node.startedAt) : undefined, error: conclusion === "failure" ? errorTail(planned ?? node?.message ?? "") : undefined,
     });
     // NOTE: a comment failure must not leave the check open, so it only logs.

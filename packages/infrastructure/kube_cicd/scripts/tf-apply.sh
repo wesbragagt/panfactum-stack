@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: tf-apply.sh <clone|clone-pr|plan|apply>. Plan and apply run in the module directory on the run's volume.
+# Usage: tf-apply.sh <clone|clone-pr|plan|apply>. Plan and apply run in the module directory of the clone.
 set -euo pipefail
 
 if [[ $1 == clone || $1 == clone-pr ]]; then
@@ -40,9 +40,23 @@ kubectl config set-context ci --cluster=ci --user=ci --namespace=default >/dev/n
 VAULT_TOKEN=$(vault write -field=token auth/kubernetes/login role="$VAULT_ROLE" jwt=@"$sa/token")
 export VAULT_TOKEN
 
+# NOTE: the provider plugin cache is restored from a tarball keyed by every lock file in the clone. Only tf-apply runs on main write it.
+lock_hash=$(cd /work/repo && git ls-files -z '*.terraform.lock.hcl' | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+cache="${PROVIDER_CACHE:?}/${DEPLOY_KEY:?}-$lock_hash.tar.gz"
+if aws --profile ci s3 cp --only-show-errors "$cache" - 2>/dev/null | tar -xzf - -C "$TF_PLUGIN_CACHE_DIR" 2>/dev/null; then
+  echo "Restored the provider cache from $cache"
+  cached=true
+else
+  cached=false
+fi
+
 if [[ $1 == apply ]]; then
-  # NOTE: applying the saved plan never re-plans; Terraform refuses it if the state changed since the plan.
-  exec terragrunt apply -no-color --non-interactive /work/tfplan
+  terragrunt init -no-color --non-interactive
+  if [[ $cached == false ]]; then
+    tar -czf - -C "$TF_PLUGIN_CACHE_DIR" . | aws --profile ci s3 cp --only-show-errors - "$cache" || echo "Could not save the provider cache" >&2
+  fi
+  # NOTE: SIGINT lets OpenTofu stop and release the state lock before activeDeadlineSeconds kills the pod.
+  exec timeout --signal=INT --kill-after=2m "${APPLY_TIMEOUT:?}" terragrunt apply -auto-approve -no-color --non-interactive
 fi
 
 # NOTE: panfactum.hcl merges module.user.yaml over module.yaml, so local_source plans source Panfactum modules from the clone.
@@ -53,34 +67,19 @@ if [[ ${LOCAL_SOURCE:-} == true ]]; then
 fi
 
 set +e
-terragrunt plan -detailed-exitcode -lock=false -no-color --non-interactive -out=/work/tfplan 2>&1 | tee /tmp/plan.log
+terragrunt plan -detailed-exitcode -lock=false -concise -no-color --non-interactive 2>&1 | tee /tmp/plan.log
 code=${PIPESTATUS[0]}
 set -e
-case $code in
-  0) printf false >/tmp/changes ;;
-  2) printf true >/tmp/changes ;;
-  *) exit "$code" ;;
-esac
-# NOTE: CI mode prefixes every line with a timestamp and a stream label, so the summary is matched anywhere in the line.
+[[ $code == 0 || $code == 2 ]] || exit "$code"
+# NOTE: CI mode prefixes Terragrunt's own lines with a timestamp and a stream label, so the summary is matched anywhere in the line.
 summary=$(grep -m1 -oE '(Plan: .*|No changes\.|Changes to Outputs:)' /tmp/plan.log || echo "No plan summary line found")
 printf '%s' "$summary" >/tmp/summary
 echo "Summary: $summary"
 
-# NOTE: only tf-plan templates set PLAN_TEXT. The report pod reads these blocks from the log, because plan text can exceed Argo output parameter limits.
-# --log-disable drops Terragrunt's timestamps and labels, and tofu masks sensitive values as (sensitive value) in the text rendering.
+# NOTE: only tf-plan templates set PLAN_TEXT. The report pod reads this block from the log, because plan text can exceed
+# Argo output parameter limits. tofu masks sensitive values as (sensitive value) in the text rendering.
 if [[ ${PLAN_TEXT:-} == true && $code == 2 ]]; then
-  if terragrunt show -no-color --non-interactive --log-disable /work/tfplan >/tmp/plan.txt 2>/tmp/plan.err; then
-    echo "===== cicd plan begin ====="
-    head -c 400000 /tmp/plan.txt
-    printf '\n===== cicd plan end =====\n'
-  else
-    echo "terragrunt show failed" >&2
-  fi
-  # NOTE: show -json prints sensitive values in plaintext, so it streams into jq and only the version, addresses and actions leave the pipe.
-  if changes=$(terragrunt show -json --non-interactive --log-disable /work/tfplan 2>/tmp/plan.err |
-    jq -c '{version: .terraform_version, changes: [(.resource_changes // [])[] | select(.change.actions | . != ["no-op"] and . != ["read"]) | {address, actions: .change.actions}]}'); then
-    printf '===== cicd changes begin =====\n%s\n===== cicd changes end =====\n' "$changes"
-  else
-    echo "terragrunt show -json failed" >&2
-  fi
+  echo "===== cicd plan begin ====="
+  awk '/^OpenTofu (used the selected providers|will perform the following actions)/ { p = 1 } p && !/^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\.[0-9]+ /' /tmp/plan.log | head -c 400000
+  printf '\n===== cicd plan end =====\n'
 fi

@@ -1,22 +1,14 @@
-data "aws_caller_identity" "trusted_build" {
-  count = var.trusted_build == null ? 0 : 1
-}
-
-data "aws_partition" "trusted_build" {
-  count = var.trusted_build == null ? 0 : 1
-}
-
 module "trusted_build_namespace" {
-  count  = var.trusted_build == null ? 0 : 1
+  count  = length(var.build) > 0 ? 1 : 0
   source = "../kube_namespace"
 
-  namespace      = "${var.namespace}-build"
+  namespace      = "${module.namespace.namespace}-build"
   linkerd_inject = false
   extra_labels   = { "pod-security.kubernetes.io/enforce" = "baseline" }
 }
 
 resource "kubernetes_service_account" "ecr_publisher" {
-  count = var.trusted_build == null ? 0 : 1
+  count = length(var.build) > 0 ? 1 : 0
 
   metadata {
     name      = "ecr-publisher"
@@ -26,7 +18,7 @@ resource "kubernetes_service_account" "ecr_publisher" {
 }
 
 data "aws_iam_policy_document" "ecr_publisher" {
-  count = var.trusted_build == null ? 0 : 1
+  count = length(var.build) > 0 ? 1 : 0
 
   statement {
     actions   = ["ecr:GetAuthorizationToken"]
@@ -46,12 +38,12 @@ data "aws_iam_policy_document" "ecr_publisher" {
       "ecr:PutImage",
       "ecr:UploadLayerPart",
     ]
-    resources = ["arn:${data.aws_partition.trusted_build[0].partition}:ecr:*:${data.aws_caller_identity.trusted_build[0].account_id}:repository/*"]
+    resources = ["arn:${data.aws_partition.current.partition}:ecr:*:${data.aws_caller_identity.current.account_id}:repository/*"]
   }
 }
 
 module "ecr_publisher_identity" {
-  count  = var.trusted_build == null ? 0 : 1
+  count  = length(var.build) > 0 ? 1 : 0
   source = "../kube_sa_auth_aws"
 
   service_account           = kubernetes_service_account.ecr_publisher[0].metadata[0].name
@@ -65,20 +57,20 @@ module "ecr_publisher_identity" {
 }
 
 resource "kubernetes_config_map" "build_scripts" {
-  count = local.builder == null ? 0 : 1
+  count = length(var.build) > 0 ? 1 : 0
 
   metadata {
     name      = "image-build-scripts"
     namespace = module.trusted_build_namespace[0].namespace
   }
   data = {
-    for script in ["build-source.mjs", "build-kubeconfig.mjs", "workflow-contract.mjs", "run-buildkit.sh", "reconcile-image.sh"] :
+    for script in ["build-source.mjs", "build-kubeconfig.mjs", "build-paths.mjs", "run-buildkit.sh", "reconcile-image.sh"] :
     script => file("${path.module}/scripts/${script}")
   }
 }
 
 resource "kubernetes_service_account" "build_coordinator" {
-  count = local.builder == null ? 0 : 1
+  count = length(var.build) > 0 ? 1 : 0
 
   metadata {
     name      = "cicd-build-coordinator"
@@ -87,7 +79,7 @@ resource "kubernetes_service_account" "build_coordinator" {
 }
 
 resource "kubernetes_role" "build_coordinator" {
-  count = local.builder == null ? 0 : 1
+  count = length(var.build) > 0 ? 1 : 0
 
   metadata {
     name      = kubernetes_service_account.build_coordinator[0].metadata[0].name
@@ -111,7 +103,7 @@ resource "kubernetes_role" "build_coordinator" {
 }
 
 resource "kubernetes_role_binding" "build_coordinator" {
-  count = local.builder == null ? 0 : 1
+  count = length(var.build) > 0 ? 1 : 0
 
   metadata {
     name      = kubernetes_role.build_coordinator[0].metadata[0].name
@@ -130,7 +122,7 @@ resource "kubernetes_role_binding" "build_coordinator" {
 }
 
 resource "kubernetes_role_binding" "build_coordinator_executor" {
-  count = local.builder == null ? 0 : 1
+  count = length(var.build) > 0 ? 1 : 0
 
   metadata {
     name      = kubernetes_service_account.build_coordinator[0].metadata[0].name
@@ -149,7 +141,7 @@ resource "kubernetes_role_binding" "build_coordinator_executor" {
 }
 
 resource "kubectl_manifest" "trusted_build" {
-  for_each = var.trusted_build == null ? {} : var.trusted_build.images
+  for_each = var.build
 
   yaml_body = yamlencode({
     apiVersion = "argoproj.io/v1alpha1"
@@ -168,7 +160,7 @@ resource "kubectl_manifest" "trusted_build" {
       nodeSelector          = { "kubernetes.io/arch" = "arm64" }
       tolerations           = [for key in ["spot", "arm64", "burstable"] : { key = key, operator = "Exists", effect = "NoSchedule" }]
       arguments = {
-        parameters = [{ name = "git_sha", description = "Full 40-character commit SHA on main of ${each.value.repository} to publish" }]
+        parameters = [{ name = "git_sha", description = "Full 40-character commit SHA on main of ${var.repository} to publish" }]
       }
       volumes = [{ name = "scripts", configMap = { name = kubernetes_config_map.scripts.metadata[0].name } }]
       templates = [{
@@ -184,18 +176,18 @@ resource "kubectl_manifest" "trusted_build" {
               PATH          = "/usr/local/bin:/usr/bin:/bin"
               GIT_SHA       = "{{workflow.parameters.git_sha}}"
               WORKFLOW_NAME = "{{workflow.name}}"
-              DETAILS_URL   = "${var.checks.argo_url}/workflows/${module.namespace.namespace}/{{workflow.name}}"
+              DETAILS_URL   = "${var.argo_url}/workflows/${module.namespace.namespace}/{{workflow.name}}"
               BUILD_REQUEST = jsonencode({
                 name       = each.key
-                repo       = each.value.repository
-                repository = var.trusted_build.repository_url
+                repo       = var.repository
+                repository = aws_ecr_repository.repo[each.key].repository_url
                 context    = each.value.context
                 dockerfile = each.value.dockerfile
                 platforms  = each.value.platforms
               })
               BUILD_CONFIG = jsonencode({
                 namespace = module.trusted_build_namespace[0].namespace
-                builder   = local.builder
+                builder   = { namespace = local.buildkit_namespace, statefulset = local.builders[each.key] }
                 client    = kubernetes_service_account.buildkit_client[0].metadata[0].name
                 publisher = kubernetes_service_account.ecr_publisher[0].metadata[0].name
                 role      = module.ecr_publisher_identity[0].role_arn
@@ -203,10 +195,7 @@ resource "kubectl_manifest" "trusted_build" {
                 scripts   = kubernetes_config_map.build_scripts[0].metadata[0].name
               })
             } : { name = name, value = value }],
-            [for env, key in { GITHUB_APP_ID = "app_id", GITHUB_INSTALLATION_ID = "installation_id", GITHUB_APP_PRIVATE_KEY = "private_key" } : {
-              name                           = env
-              valueFrom                      = { secretKeyRef = { name = local.github_app_secret_name, key = key } }
-            }],
+            local.github_app_env,
           )
           volumeMounts = [{ name = "scripts", mountPath = "/scripts" }]
           resources = {

@@ -51,7 +51,7 @@ function report(phase, log, env = {}) {
 const block = (name, text) => `===== cicd ${name} begin =====\n${text}\n===== cicd ${name} end =====`;
 
 test("a plan posts one comment on the pull request whose head is the commit, and the check holds the same Markdown", () => {
-  const log = ["noise", block("plan", '  + "a" = 1'), block("changes", JSON.stringify({ version: "1.9.1", changes: [{ address: "aws_a.one", actions: ["create"] }] }))].join("\n");
+  const log = ["noise", block("plan", '  # aws_a.one will be created\n  + "a" = 1')].join("\n");
   const events = report("Succeeded", log);
   assert.deepEqual(events[0], ["TOKEN", { checks: "write", pull_requests: "write" }]);
   const posts = events.filter(([kind]) => kind === "POST");

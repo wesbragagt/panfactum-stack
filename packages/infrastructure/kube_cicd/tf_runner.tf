@@ -23,7 +23,7 @@ module "tf_runner_workflow_identity" {
 
   service_account           = kubernetes_service_account.tf_runner[0].metadata[0].name
   service_account_namespace = kubernetes_service_account.tf_runner[0].metadata[0].namespace
-  oidc_provider             = local.oidc_provider
+  oidc_provider             = { arn = var.oidc_provider_arn, issuer_url = var.oidc_issuer_url }
   extra_aws_permissions     = data.aws_iam_policy_document.tf_runner_admin[0].json
 }
 
@@ -31,7 +31,7 @@ resource "kubernetes_cluster_role_binding" "tf_runner" {
   count = length(var.deploys) > 0 ? 1 : 0
 
   metadata {
-    name = "${var.namespace}-${kubernetes_service_account.tf_runner[0].metadata[0].name}"
+    name = "${module.namespace.namespace}-${kubernetes_service_account.tf_runner[0].metadata[0].name}"
   }
   role_ref {
     api_group = "rbac.authorization.k8s.io"
@@ -49,7 +49,7 @@ resource "kubernetes_cluster_role_binding" "tf_runner" {
 resource "vault_kubernetes_auth_backend_role" "tf_runner" {
   count = length(var.deploys) > 0 ? 1 : 0
 
-  role_name                        = "${var.namespace}-${kubernetes_service_account.tf_runner[0].metadata[0].name}"
+  role_name                        = "${module.namespace.namespace}-${kubernetes_service_account.tf_runner[0].metadata[0].name}"
   bound_service_account_names      = [kubernetes_service_account.tf_runner[0].metadata[0].name]
   bound_service_account_namespaces = [kubernetes_service_account.tf_runner[0].metadata[0].namespace]
   token_policies                   = ["superuser"]
@@ -63,15 +63,6 @@ locals {
     [for sa in kubernetes_service_account.tf_runner : { serviceAccount = sa.metadata[0].name, templatePrefix = "tf-apply-" }],
     [for sa in kubernetes_service_account.tf_planner : { serviceAccount = sa.metadata[0].name, templatePrefix = "tf-plan-" }],
     [for sa in kubernetes_service_account.build_coordinator : { serviceAccount = sa.metadata[0].name, templatePrefix = "trusted-build-" }],
-    [for sa in kubernetes_service_account.slack_approver : { serviceAccount = sa.metadata[0].name, templatePrefix = "slack-approver" }],
-    [for build in module.build : { serviceAccount = build.service_account_name, templatePrefix = build.name }],
-    [for rollout in module.rollout : { serviceAccount = rollout.service_account_name, templatePrefix = rollout.name }],
-    # NOTE: build-deploy runs the build and rollout templates through templateRef, so their pods also belong to
-    # build-deploy Workflows. A ServiceAccount with several pairs may run under a Workflow of any of them.
-    flatten([for key, build_deploy in module.build_deploy : [
-      for sa in [build_deploy.service_account_name, module.build[key].service_account_name, module.rollout[key].service_account_name] :
-      { serviceAccount = sa, templatePrefix = build_deploy.name }
-    ]]),
   )
 }
 
@@ -83,7 +74,7 @@ resource "kubectl_manifest" "workflow_identity_admission" {
   yaml_body = yamlencode({
     apiVersion = "admissionregistration.k8s.io/v1"
     kind       = "ValidatingAdmissionPolicy"
-    metadata   = { name = "${var.namespace}-workflow-identities" }
+    metadata   = { name = "${module.namespace.namespace}-workflow-identities" }
     spec = {
       failurePolicy = "Fail"
       matchConstraints = {
@@ -100,33 +91,7 @@ resource "kubectl_manifest" "workflow_identity_admission" {
         },
         {
           name       = "controller"
-          expression = "'system:serviceaccount:${var.argo_controller_service_account.namespace}:${var.argo_controller_service_account.name}'"
-        },
-        {
-          name = "checkIdentities"
-          expression = jsonencode(concat(
-            [for sa in [kubernetes_service_account.dispatch, kubernetes_service_account.job, kubernetes_service_account.report, kubernetes_service_account.executor, kubernetes_service_account.docker_coordinator, kubernetes_service_account.docker_job] :
-            "system:serviceaccount:${sa.metadata[0].namespace}:${sa.metadata[0].name}"],
-            ["system:serviceaccount:${module.namespace.namespace}:${module.sensor.service_account_name}"],
-          ))
-        },
-        {
-          name = "deploySensors"
-          # NOTE: a CEL map literal needs one value type, so each allowed template is its own string-valued entry.
-          expression = jsonencode(concat(
-            [for key, sensor in module.push_sensor : { creator = "system:serviceaccount:${module.namespace.namespace}:${sensor.service_account_name}", template = local.push_workflow_templates[key] }],
-            flatten([for sensor in module.trusted_build_sensor : [for t in kubectl_manifest.trusted_build : { creator = "system:serviceaccount:${module.namespace.namespace}:${sensor.service_account_name}", template = t.name }]]),
-            flatten([for sensor in module.slack_sensor : [for t in kubectl_manifest.slack_approver : { creator = "system:serviceaccount:${module.namespace.namespace}:${sensor.service_account_name}", template = t.name }]]),
-          ))
-        },
-        {
-          name       = "dispatcher"
-          expression = "'system:serviceaccount:${kubernetes_service_account.dispatch.metadata[0].namespace}:${kubernetes_service_account.dispatch.metadata[0].name}'"
-        },
-        {
-          # NOTE: exact names, so the dispatcher's exemption from checkIdentities covers no tf-apply-* or trusted-build-* template.
-          name       = "dispatchTemplates"
-          expression = jsonencode([for t in kubectl_manifest.tf_plan : yamldecode(t.yaml_body).metadata.name])
+          expression = "'system:serviceaccount:argo:argo-controller'"
         },
         {
           name       = "workflowScopes"
@@ -149,16 +114,12 @@ resource "kubectl_manifest" "workflow_identity_admission" {
               ) || (
                 object.spec.?workflowTemplateRef.?name.orValue('').startsWith(p.templatePrefix) &&
                 !object.spec.?workflowTemplateRef.?clusterScope.orValue(false) &&
-                object.spec.all(k, k in ['workflowTemplateRef', 'arguments', 'shutdown', 'suspend']) &&
-                (!(request.userInfo.username in variables.checkIdentities) || (
-                  request.operation == 'CREATE' && request.userInfo.username == variables.dispatcher &&
-                  object.spec.?workflowTemplateRef.?name.orValue('') in variables.dispatchTemplates
-                ))
+                object.spec.all(k, k in ['workflowTemplateRef', 'arguments', 'shutdown', 'suspend'])
               )
             )
           CEL
-          messageExpression = "'workflow identity rule: ' + variables.pairs.map(p, 'service account ' + p.serviceAccount + ' and Workflow names starting ' + p.templatePrefix + ' are only for a Workflow that references WorkflowTemplate ' + p.templatePrefix + '<key> with arguments and no other spec fields').join('; ') + '; check identities cannot create or change these Workflows, except that ' + variables.dispatcher + ' may create Workflows that reference ' + (variables.dispatchTemplates.size() > 0 ? variables.dispatchTemplates.join(', ') : 'no template')"
-          message           = "workflow identity rule: an identity service account is only for a Workflow that references its WorkflowTemplate with arguments and no other spec fields, and check identities cannot create or change it"
+          messageExpression = "'workflow identity rule: ' + variables.pairs.map(p, 'service account ' + p.serviceAccount + ' and Workflow names starting ' + p.templatePrefix + ' are only for a Workflow that references WorkflowTemplate ' + p.templatePrefix + '<key> with arguments and no other spec fields').join('; ')"
+          message           = "workflow identity rule: an identity service account is only for a Workflow that references its WorkflowTemplate with arguments and no other spec fields"
         },
         {
           expression        = <<-CEL
@@ -177,17 +138,6 @@ resource "kubectl_manifest" "workflow_identity_admission" {
           messageExpression = "'workflow identity rule: ' + variables.pairs.map(p, 'pods running as ' + p.serviceAccount + ' are created only by the Argo controller for a ' + p.templatePrefix + '* Workflow').join('; ')"
           message           = "workflow identity rule: identity pods are created only by the Argo controller for their WorkflowTemplate"
         },
-        {
-          expression        = <<-CEL
-            request.resource.resource != 'workflows' ||
-            !variables.deploySensors.exists(s, s.creator == request.userInfo.username) || (
-              !object.spec.?workflowTemplateRef.?clusterScope.orValue(false) &&
-              variables.deploySensors.exists(s, s.creator == request.userInfo.username && s.template == object.spec.?workflowTemplateRef.?name.orValue(''))
-            )
-          CEL
-          messageExpression = "'deploy sensor rule: ' + variables.deploySensors.map(s, s.creator + ' may start WorkflowTemplate ' + s.template).join('; ') + '; no other'"
-          message           = "deploy sensor rule: a deploy Sensor may only start its own WorkflowTemplates"
-        },
       ]
     }
   })
@@ -199,7 +149,7 @@ resource "kubectl_manifest" "workflow_identity_admission_binding" {
   yaml_body = yamlencode({
     apiVersion = "admissionregistration.k8s.io/v1"
     kind       = "ValidatingAdmissionPolicyBinding"
-    metadata   = { name = "${var.namespace}-workflow-identities" }
+    metadata   = { name = "${module.namespace.namespace}-workflow-identities" }
     spec = {
       policyName        = kubectl_manifest.workflow_identity_admission[0].name
       validationActions = ["Deny"]
@@ -218,7 +168,7 @@ resource "kubectl_manifest" "identity_input_admission" {
   yaml_body = yamlencode({
     apiVersion = "admissionregistration.k8s.io/v1"
     kind       = "ValidatingAdmissionPolicy"
-    metadata   = { name = "${var.namespace}-identity-inputs" }
+    metadata   = { name = "${module.namespace.namespace}-identity-inputs" }
     spec = {
       failurePolicy = "Fail"
       matchConstraints = {
@@ -232,8 +182,6 @@ resource "kubectl_manifest" "identity_input_admission" {
             resourceNames = concat(
               kubernetes_config_map.tf_apply_scripts[*].metadata[0].name,
               [kubernetes_config_map.scripts.metadata[0].name],
-              [for build in module.build : build.scripts_config_map_name],
-              [for rollout in module.rollout : rollout.scripts_config_map_name],
             )
           },
           { apiGroups = [""], apiVersions = ["v1"], operations = ["CREATE", "UPDATE"], resources = ["secrets"] },
@@ -242,7 +190,7 @@ resource "kubectl_manifest" "identity_input_admission" {
       variables = [
         { name = "pairs", expression = jsonencode(local.workflow_identity_pairs) },
         { name = "applier", expression = jsonencode(var.terraform_applier) },
-        { name = "eventsController", expression = jsonencode("system:serviceaccount:${var.argo_events_controller_service_account.namespace}:${var.argo_events_controller_service_account.name}") },
+        { name = "eventsController", expression = jsonencode("system:serviceaccount:argo:argo-events-controller-manager") },
       ]
       validations = [
         {
@@ -276,13 +224,6 @@ resource "kubectl_manifest" "identity_input_admission" {
       ]
     }
   })
-
-  lifecycle {
-    precondition {
-      condition     = var.terraform_applier != null
-      error_message = "terraform_applier is required with deploys, trusted_build.builder or projects, otherwise no one could update the identity WorkflowTemplates."
-    }
-  }
 }
 
 resource "kubectl_manifest" "identity_input_admission_binding" {
@@ -291,7 +232,7 @@ resource "kubectl_manifest" "identity_input_admission_binding" {
   yaml_body = yamlencode({
     apiVersion = "admissionregistration.k8s.io/v1"
     kind       = "ValidatingAdmissionPolicyBinding"
-    metadata   = { name = "${var.namespace}-identity-inputs" }
+    metadata   = { name = "${module.namespace.namespace}-identity-inputs" }
     spec = {
       policyName        = kubectl_manifest.identity_input_admission[0].name
       validationActions = ["Deny"]

@@ -16,17 +16,16 @@ export function extractBlock(log, name) {
 }
 
 const ACTIONS = { create: "+", update: "!", destroy: "-", replace: "!" };
-const actionOf = (actions) => actions.length === 2 ? "replace" : actions[0] === "delete" ? "destroy" : actions[0];
+const HEADINGS = { "will be created": "create", "will be updated in-place": "update", "will be destroyed": "destroy", "must be replaced": "replace", "will be replaced": "replace" };
 
-// NOTE: only address and actions are copied, so a block that carried more of `show -json` would still never reach a comment.
-export function parseChanges(block) {
-  try {
-    const { version, changes } = JSON.parse(block);
-    const rows = changes.map(({ address, actions }) => ({ address: String(address), action: actionOf(actions) })).filter(({ action }) => action in ACTIONS);
-    return { version: typeof version === "string" ? version : undefined, rows };
-  } catch {
-    return undefined;
+// NOTE: reads the "# <address> will be ..." headings of the plan text, which carry only addresses and actions.
+export function parseChanges(plan) {
+  const rows = [];
+  for (const line of plan.split("\n")) {
+    const m = line.match(/^\s*# (\S.*?) (will be created|will be updated in-place|will be destroyed|must be replaced|will be replaced)(?:,.*)?$/);
+    if (m) rows.push({ address: m[1], action: HEADINGS[m[2]] });
   }
+  return { rows };
 }
 
 export function errorTail(log, lines = 40) {
@@ -72,7 +71,6 @@ export function renderPlan({ key, dir, sha, detailsUrl, summary, plan, changes, 
   const footer = "\n\n---\n" + [
     durationMs !== undefined && `Duration ${duration(durationMs)}`,
     `Commit \`${sha.slice(0, 7)}\``,
-    changes?.version && `OpenTofu ${changes.version.replace(/[^0-9A-Za-z.+-]/g, "")}`,
     detailsUrl && `[View it on Argo](<${detailsUrl}>)`,
   ].filter(Boolean).join(" · ") + "\n";
 

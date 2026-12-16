@@ -5,7 +5,7 @@ import { closeSync, createReadStream, mkdirSync, mkdtempSync, openSync, readFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { repoToken, request } from "./github.mjs";
-import { resolveBuildPaths } from "./workflow-contract.mjs";
+import { resolveBuildPaths } from "./build-paths.mjs";
 import { buildKubeconfig } from "./build-kubeconfig.mjs";
 
 const env = process.env;
