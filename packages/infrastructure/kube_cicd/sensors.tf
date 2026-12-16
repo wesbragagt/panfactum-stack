@@ -14,7 +14,7 @@ locals {
     { path = "body.ref", value = "refs/heads/main" },
   ] : { path = filter.path, type = "string", value = ["^${replace(filter.value, local.filter_metachars, "\\$1")}$"] }]
 
-  trusted_build_dependencies = { for key, image in kubectl_manifest.trusted_build : key => {
+  trusted_build_dependencies = { for key, image in var.build : key => {
     name            = key
     eventSourceName = local.event_source_name
     filters = {
@@ -28,7 +28,7 @@ locals {
   } }
 
   # NOTE: a superset of what the select step in tf-apply-<key> matches, because the Sensor cannot read the local module calls.
-  deploy_dependencies = { for key, template in kubectl_manifest.tf_apply : key => {
+  deploy_dependencies = { for key, deploy in var.deploys : key => {
     name            = key
     eventSourceName = local.event_source_name
     filters = {
@@ -87,7 +87,7 @@ module "trusted_build_sensor" {
     retryStrategy = { steps = 1 }
   }]
 
-  depends_on = [module.event_bus]
+  depends_on = [module.event_bus, kubectl_manifest.trusted_build]
 }
 
 module "deploy_sensor" {
@@ -130,5 +130,5 @@ module "deploy_sensor" {
     retryStrategy = { steps = 1 }
   }]
 
-  depends_on = [module.event_bus]
+  depends_on = [module.event_bus, kubectl_manifest.tf_apply]
 }
