@@ -34,10 +34,8 @@ variables {
   kube_api_server     = "https://kube.example"
   kube_config_context = "test"
   terraform_applier   = "aws:arn:aws:iam::123456789012:root"
-  oidc_provider = {
-    arn        = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-    issuer_url = "https://oidc.example"
-  }
+  oidc_provider_arn   = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
+  oidc_issuer_url     = "https://oidc.example"
   github_app = {
     app_id          = "1"
     installation_id = "2"
@@ -181,10 +179,8 @@ run "trusted_build_starts_only_from_its_push_sensor" {
 
   variables {
     trusted_build = {
-      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-      oidc_issuer_url   = "https://oidc.example"
-      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      repository_url = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder        = { namespace = "buildkit", statefulset = "buildkit" }
       images = {
         app   = { repository = "owner/app.v2", context = "apps/app", dockerfile = "apps/app/Dockerfile", platforms = ["linux/arm64"], paths = ["apps/app/**"] }
         other = { repository = "owner/other", context = ".", dockerfile = "Dockerfile", platforms = ["linux/amd64", "linux/arm64"] }
@@ -240,10 +236,8 @@ run "trusted_build_identity_admission_without_deploys" {
   variables {
     projects = {}
     trusted_build = {
-      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-      oidc_issuer_url   = "https://oidc.example"
-      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      repository_url = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder        = { namespace = "buildkit", statefulset = "buildkit" }
       images = {
         app   = { repository = "owner/app.v2", context = "apps/app", dockerfile = "apps/app/Dockerfile", platforms = ["linux/arm64"], paths = ["apps/app/**"] }
         other = { repository = "owner/other", context = ".", dockerfile = "Dockerfile", platforms = ["linux/amd64", "linux/arm64"] }
@@ -282,10 +276,8 @@ run "rejects_trusted_build_repository_with_ref" {
 
   variables {
     trusted_build = {
-      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-      oidc_issuer_url   = "https://oidc.example"
-      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      repository_url = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder        = { namespace = "buildkit", statefulset = "buildkit" }
       images = {
         app = { repository = "owner/app/refs/heads/release", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] }
       }
@@ -300,10 +292,8 @@ run "rejects_trusted_build_path_outside_repository" {
 
   variables {
     trusted_build = {
-      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-      oidc_issuer_url   = "https://oidc.example"
-      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      repository_url = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder        = { namespace = "buildkit", statefulset = "buildkit" }
       images = {
         app = { repository = "owner/app", context = "../other", dockerfile = "Dockerfile", platforms = ["linux/arm64"] }
       }
@@ -318,10 +308,8 @@ run "rejects_trusted_build_unknown_platform" {
 
   variables {
     trusted_build = {
-      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-      oidc_issuer_url   = "https://oidc.example"
-      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      repository_url = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder        = { namespace = "buildkit", statefulset = "buildkit" }
       images = {
         app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm"] }
       }
@@ -336,10 +324,8 @@ run "rejects_trusted_build_images_without_builder" {
 
   variables {
     trusted_build = {
-      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-      oidc_issuer_url   = "https://oidc.example"
-      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-      images            = { app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] } }
+      repository_url = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      images         = { app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] } }
     }
   }
 
@@ -718,11 +704,9 @@ run "dispatch_exemption_admits_only_tf_plan_templates" {
     }
     tf_state = { bucket = "tf-state", repo_name = "repo" }
     trusted_build = {
-      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-      oidc_issuer_url   = "https://oidc.example"
-      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-      builder           = { namespace = "buildkit", statefulset = "buildkit" }
-      images            = { app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] } }
+      repository_url = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder        = { namespace = "buildkit", statefulset = "buildkit" }
+      images         = { app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] } }
     }
   }
 
@@ -895,10 +879,8 @@ run "deploy_sensors_start_only_their_templates" {
 
   variables {
     trusted_build = {
-      oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/oidc.example"
-      oidc_issuer_url   = "https://oidc.example"
-      repository_url    = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
-      builder           = { namespace = "buildkit", statefulset = "buildkit" }
+      repository_url = "123456789012.dkr.ecr.us-east-2.amazonaws.com/app"
+      builder        = { namespace = "buildkit", statefulset = "buildkit" }
       images = {
         app = { repository = "owner/app", context = ".", dockerfile = "Dockerfile", platforms = ["linux/arm64"] }
       }

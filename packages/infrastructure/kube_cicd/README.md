@@ -23,14 +23,15 @@ repo_url            = include.panfactum.locals.repo_url
 terraform_applier   = "<kubectl auth whoami>"
 kube_api_server     = "<API URL>"
 kube_config_context = "<context>"
-oidc_provider       = { arn = "<arn>", issuer_url = "<url>" }
+oidc_provider_arn   = "<arn>"
+oidc_issuer_url     = "<url>"
 ```
 
 Other inputs:
 
 - `namespace`: CI namespace, default `cicd`.
 - `kube_api_server`, `kube_config_context`: event bus Helm provider.
-- `oidc_provider`: cluster OIDC provider for IAM roles.
+- `oidc_provider_arn`, `oidc_issuer_url`: cluster OIDC provider for IAM roles. In the homelab they come from `region.yaml` `extra_inputs`.
 - `pull_through_cache_enabled`: pull build and NATS images through the ECR cache.
 - `arm_builder_enabled`, `amd_builder_enabled`: builder architectures. ARM is on, AMD is off.
 - `code_repo`, `projects`, `trusted_build`, `repo_url`, `deploys`, `tf_state`: features below.

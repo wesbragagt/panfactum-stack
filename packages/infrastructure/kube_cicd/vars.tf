@@ -33,12 +33,14 @@ variable "amd_builder_enabled" {
   default     = false
 }
 
-variable "oidc_provider" {
-  description = "Cluster OIDC provider for the build and rollout workflow IAM roles"
-  type = object({
-    arn        = string
-    issuer_url = string
-  })
+variable "oidc_provider_arn" {
+  description = "Cluster OIDC provider ARN for the workflow and trusted-build IAM roles"
+  type        = string
+}
+
+variable "oidc_issuer_url" {
+  description = "Cluster OIDC issuer URL for the workflow and trusted-build IAM roles"
+  type        = string
 }
 
 variable "checks" {
@@ -127,11 +129,9 @@ variable "projects" {
 }
 
 variable "trusted_build" {
-  description = "Cluster OIDC settings, existing ECR destination and BuildKit builder for operator-controlled image publishing. Each images entry publishes <repository_url>:<sha> when a push to main of its repository (owner/name) changes a file under paths; omitted or empty paths match every push."
+  description = "Existing ECR destination and BuildKit builder for operator-controlled image publishing. Each images entry publishes <repository_url>:<sha> when a push to main of its repository (owner/name) changes a file under paths; omitted or empty paths match every push."
   type = object({
-    oidc_provider_arn = string
-    oidc_issuer_url   = string
-    repository_url    = string
+    repository_url = string
     builder = optional(object({
       namespace   = string
       statefulset = string

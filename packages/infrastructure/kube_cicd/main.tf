@@ -92,7 +92,7 @@ module "build" {
   code_repo              = local.code_repos[each.key]
   github_app_secret_name = local.github_app_secret_name
   main_guard_script      = file("${path.module}/scripts/on-main.sh")
-  oidc_provider          = var.oidc_provider
+  oidc_provider          = local.oidc_provider
   pod_spec_patch         = local.executor_pod_spec_patch
   dockerfile_path        = each.value.build.dockerfile_path
   build_context          = each.value.build.build_context
@@ -112,6 +112,10 @@ module "build" {
 
 locals {
   github_app_secret_name = "github-app"
+  oidc_provider = {
+    arn        = var.oidc_provider_arn
+    issuer_url = var.oidc_issuer_url
+  }
 }
 
 removed {

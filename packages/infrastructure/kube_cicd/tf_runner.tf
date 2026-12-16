@@ -23,7 +23,7 @@ module "tf_runner_workflow_identity" {
 
   service_account           = kubernetes_service_account.tf_runner[0].metadata[0].name
   service_account_namespace = kubernetes_service_account.tf_runner[0].metadata[0].namespace
-  oidc_provider             = var.oidc_provider
+  oidc_provider             = local.oidc_provider
   extra_aws_permissions     = data.aws_iam_policy_document.tf_runner_admin[0].json
 }
 

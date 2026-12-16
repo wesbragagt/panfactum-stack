@@ -5,7 +5,7 @@ module "rollout" {
   name                       = "rollout-${each.key}"
   namespace                  = module.namespace.namespace
   pull_through_cache_enabled = var.pull_through_cache_enabled
-  oidc_provider              = var.oidc_provider
+  oidc_provider              = local.oidc_provider
 
   image_repository        = "${module.ecr_repos.registry}/${module.ecr_repos.repos[each.value.build.image_repo].name}"
   target_namespace        = each.value.rollout.target_namespace
@@ -27,7 +27,7 @@ module "build_deploy" {
   name                       = "build-deploy-${each.key}"
   namespace                  = module.namespace.namespace
   pull_through_cache_enabled = var.pull_through_cache_enabled
-  oidc_provider              = var.oidc_provider
+  oidc_provider              = local.oidc_provider
 
   passthrough_parameters = [
     { name = "git_ref", value = "" },

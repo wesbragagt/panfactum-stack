@@ -56,8 +56,8 @@ module "ecr_publisher_identity" {
 
   service_account           = kubernetes_service_account.ecr_publisher[0].metadata[0].name
   service_account_namespace = kubernetes_service_account.ecr_publisher[0].metadata[0].namespace
-  oidc_provider_arn         = var.trusted_build.oidc_provider_arn
-  oidc_issuer_url           = var.trusted_build.oidc_issuer_url
+  oidc_provider_arn         = var.oidc_provider_arn
+  oidc_issuer_url           = var.oidc_issuer_url
   iam_policy_json           = data.aws_iam_policy_document.ecr_publisher[0].json
 
   # NOTE: The cluster's AWS VPC endpoints change how IAM sees the source IP.

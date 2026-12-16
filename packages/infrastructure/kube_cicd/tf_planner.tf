@@ -76,11 +76,11 @@ module "tf_planner_aws_identity" {
   service_account           = kubernetes_service_account.tf_planner[0].metadata[0].name
   service_account_namespace = kubernetes_service_account.tf_planner[0].metadata[0].namespace
   iam_policy_json           = data.aws_iam_policy_document.tf_planner_deny[0].json
-  custom_oidc_enabled       = var.oidc_provider != null
-  oidc_provider_arn         = try(var.oidc_provider.arn, null)
-  oidc_issuer_url           = try(var.oidc_provider.issuer_url, null)
+  custom_oidc_enabled       = true
+  oidc_provider_arn         = var.oidc_provider_arn
+  oidc_issuer_url           = var.oidc_issuer_url
   # NOTE: IP restrictions discover EKS-tagged subnets, and self-managed nodes egress from changing public IPs.
-  ip_restrictions_enabled = var.oidc_provider == null
+  ip_restrictions_enabled = false
 }
 
 # NOTE: aws_iam_policy_attachment is exclusive per policy and would detach ReadOnlyAccess from every other role.
