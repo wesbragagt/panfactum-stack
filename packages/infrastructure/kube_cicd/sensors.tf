@@ -70,9 +70,9 @@ module "trusted_build_sensor" {
           resource = {
             apiVersion = "argoproj.io/v1alpha1"
             kind       = "Workflow"
-            metadata   = { name = "${kubectl_manifest.trusted_build[key].name}-", namespace = module.namespace.namespace }
+            metadata   = { name = "trusted-build-${key}-", namespace = module.namespace.namespace }
             spec = {
-              workflowTemplateRef = { name = kubectl_manifest.trusted_build[key].name }
+              workflowTemplateRef = { name = "trusted-build-${key}" }
               arguments           = { parameters = [{ name = "git_sha", value = "" }] }
             }
           }
@@ -112,9 +112,9 @@ module "deploy_sensor" {
           resource = {
             apiVersion = "argoproj.io/v1alpha1"
             kind       = "Workflow"
-            metadata   = { name = "${kubectl_manifest.tf_apply[key].name}-", namespace = module.namespace.namespace }
+            metadata   = { name = "tf-apply-${key}-", namespace = module.namespace.namespace }
             spec = {
-              workflowTemplateRef = { name = kubectl_manifest.tf_apply[key].name }
+              workflowTemplateRef = { name = "tf-apply-${key}" }
               arguments           = { parameters = [{ name = "git_sha", value = "" }, { name = "before_sha", value = "" }] }
             }
           }
